@@ -772,6 +772,12 @@ class App:
         ttk.Label(f, wraplength=720, justify="left",
                   text="These authors don't allow other programs to download their addons. Open each page, download "
                        "the zip, then choose “Install zip(s)…” and wowam installs and tracks it for you.").pack(anchor="w")
+        # Buttons and message are packed (from the bottom) before the list, so a short window
+        # shrinks the list instead of cutting off the buttons.
+        row = ttk.Frame(f)
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        self.manual_msg = tk.StringVar()
+        ttk.Label(f, textvariable=self.manual_msg).pack(side="bottom", anchor="w")
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, pady=8)
         tree = self.manual_tree = ttk.Treeview(box, columns=("have", "new"), selectmode="extended", height=8)
@@ -783,16 +789,15 @@ class App:
         tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         tree.pack(side="left", fill="both", expand=True)
-        self.manual_msg = tk.StringVar()
-        ttk.Label(f, textvariable=self.manual_msg).pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(8, 0))
         ttk.Button(row, text="Open download page", command=self.manual_open_pages).pack(side="left")
         ttk.Button(row, text="Open all", command=lambda: self.manual_open_pages(all_rows=True)).pack(side="left", padx=4)
         ttk.Button(row, text="Install zip(s)…", command=self.manual_install).pack(side="left", padx=(16, 0))
         ttk.Button(row, text="Close", command=win.destroy).pack(side="right")
         tree.bind("<Double-1>", lambda e: self.manual_open_pages())
         self.manual_refresh()
+        # Open tall enough for everything (themed buttons and icon rows are taller than the defaults).
+        win.update_idletasks()
+        win.geometry(f"{max(760, win.winfo_reqwidth())}x{max(380, win.winfo_reqheight())}")
         if not self.pending and not self.busy:  # nothing checked yet this session
             self.check()
 

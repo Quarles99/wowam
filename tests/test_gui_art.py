@@ -66,6 +66,27 @@ else:
     if app.frog.count != 1 or saved != 1 or "1" not in str(app.frog_count.cget("text")):
         problems.append(f"frog count wrong: {app.frog.count}, saved {saved}")
 
+# the Manual downloads window opens big enough to show its buttons (themed buttons are taller than plain ones)
+app.open_manual()
+mw = app.manual_win
+pump_until(lambda: mw.winfo_ismapped(), 5)
+mw.update()
+
+
+def descendants(w):
+    for c in w.winfo_children():
+        yield c
+        yield from descendants(c)
+
+
+buttons = [w for w in descendants(mw) if isinstance(w, wowam_gui.ttk.Button)]
+cut = [str(b.cget("text")) for b in buttons
+       if b.winfo_rooty() + b.winfo_height() > mw.winfo_rooty() + mw.winfo_height() or b.winfo_height() < 10]
+if len(buttons) != 4 or cut:
+    problems.append(f"Manual downloads buttons not fully visible: {cut or len(buttons)}")
+pump_until(lambda: not app.busy)
+mw.destroy()
+
 wowam.update_config_file(theme="dark")
 app.cfg["theme"] = "dark"
 app.apply_theme()
