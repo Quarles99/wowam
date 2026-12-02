@@ -120,8 +120,6 @@ class App:
                       "log": tkfont.Font(root, size=10)}
         self.plain_fonts = {n: tkfont.nametofont(n).cget("family") for n in NAMED_FONTS}
         self.wow_family = wow_font_family(root, self.cfg.get("addons_dir") or None)
-        self.header = ttk.Label(root, style="Header.TLabel", compound="center", anchor="center",
-                                text="WoW Addon Manager")  # the dialog-title plaque, Warcraft theme only
         self.banner = ttk.Frame(root, style="Banner.TFrame", padding=(10, 6))  # shown only when wowam has an update
         self.bar = bar = ttk.Frame(root, padding=(8, 8, 8, 4))
         bar.pack(fill="x")
@@ -267,7 +265,6 @@ class App:
         art = wow and self.wow_theme_ready
         for f in self.panels:
             f.configure(padding=9 if art else 0)
-        self._show_header(art)
         if self.icon_photos:  # the icon frame differs between the looks
             self.icon_photos.clear()
             self.refresh_list()
@@ -286,7 +283,6 @@ class App:
         btn = self.fonts["button"] if wow else "TkDefaultFont"
         s.configure("TButton", font=btn, padding=(2, 0) if wow and self.wow_theme_ready else (8, 3))
         s.configure("Treeview.Heading", font=btn)
-        s.configure("Header.TLabel", font=self.fonts["title"], foreground=p["fg"], background=p["bg"])
         if wow:  # the game's button text: gold, white under the mouse, grey when disabled
             s.map("TButton", foreground=[("disabled", "#808080"), ("active", "#ffffff")])
             s.configure("Treeview.Heading", background="#2a2119", lightcolor="#2a2119", darkcolor="#2a2119",
@@ -295,17 +291,6 @@ class App:
             s.configure("Treeview", bordercolor=p["field"], lightcolor=p["field"], darkcolor=p["field"])
         else:
             s.map("TButton", foreground=[("disabled", p["muted"])])
-
-    def _show_header(self, show):
-        if not (show and self.kit):
-            self.header.pack_forget()
-            return
-        width = self.fonts["title"].measure(self.header.cget("text")) + 90
-        self.art_imgs["plaque"] = tk.PhotoImage(
-            master=self.root, data=wowam_art.plaque(self.kit, width).tk_data())
-        self.header.configure(image=self.art_imgs["plaque"])
-        if not self.header.winfo_manager():
-            self.header.pack(before=self.banner if self.banner.winfo_manager() else self.bar, pady=(8, 0))
 
     def load_art(self):
         """Get the classic UI textures (downloaded on first use, then cached) and build the theme's images
@@ -346,7 +331,7 @@ class App:
             return False
         im = self.art_imgs
         for k, v in self.kit.items():
-            if isinstance(v, wowam_art.Image) and k not in ("header", "question"):
+            if isinstance(v, wowam_art.Image) and k != "question":
                 im[k] = tk.PhotoImage(master=self.root, data=v.tk_data())
         s = ttk.Style()
         s.theme_create("wowam-warcraft", parent="clam")

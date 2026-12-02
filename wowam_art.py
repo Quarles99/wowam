@@ -703,7 +703,6 @@ ICONS_COMMIT = "d23deaf8f44a7d280dc974a5c9d5321c013db59b"  # "live" branch, for 
 MIRROR = "https://raw.githubusercontent.com/Gethe/wow-ui-textures/"
 ART_FILES = {
     "border": "DialogFrame/UI-DialogBox-Border.PNG",
-    "header": "DialogFrame/UI-DialogBox-Header.PNG",
     "button_up": "Buttons/UI-Panel-Button-Up.PNG",
     "button_down": "Buttons/UI-Panel-Button-Down.PNG",
     "button_hl": "Buttons/UI-Panel-Button-Highlight.PNG",
@@ -891,16 +890,10 @@ def build_kit(art: dict, button_h: int = 22, edge: int = 24, row_h: int = 34) ->
     k["entry"] = art["input"].crop(0, 0, art["input"].w, 20)
     mid = k["entry"].crop(k["entry"].w // 2, 10, 1, 1)
     k["entry_field"] = _hex(Image(1, 1, fill=tuple(k["bg"].average()) + (255,)).over(mid).get(0, 0))
-    k["header"] = art["header"].crop(58, 0, 140, 40)
     k["question"] = art["question"]
     slot = art["slot"]
     k["slot"] = slot.crop(*(slot.bbox() or (0, 0, slot.w, slot.h)))
     return k
-
-
-def plaque(kit: dict, width: int) -> Image:
-    """The dialog title plaque, widened to fit a title."""
-    return three_slice(kit["header"], width, 22)
 
 
 # =========================================================================== addon icons

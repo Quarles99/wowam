@@ -53,8 +53,9 @@ if not ids or not pump_until(lambda: all(i in app.icon_photos for i in ids)):
     problems.append(f"icons missing: {[i for i in ids if i not in app.icon_photos]}")
 elif any(str(app.tree.item(i, "image")) in ("", str(app.blank_icon)) for i in ids):
     problems.append("rows don't show their icons")
-if not app.header.winfo_manager():
-    problems.append("title plaque not shown")
+top = root.pack_slaves()[:1]
+if top not in ([app.bar], [app.banner]):  # no title plaque above the toolbar
+    problems.append(f"something sits above the toolbar: {top}")
 
 if not pump_until(lambda: app.frog.active, 10):
     problems.append("the frog never showed up")
@@ -90,7 +91,7 @@ mw.destroy()
 wowam.update_config_file(theme="dark")
 app.cfg["theme"] = "dark"
 app.apply_theme()
-if wowam_gui.ttk.Style().theme_use() != "clam" or app.header.winfo_manager():
+if wowam_gui.ttk.Style().theme_use() != "clam":
     problems.append("switching to dark didn't restore the plain look")
 root.destroy()
 print("ok" if not problems else "FAILED: " + "; ".join(problems))

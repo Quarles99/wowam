@@ -121,7 +121,6 @@ cut = A.bezel_mask(rimmed)(rimmed)
 check("button rim cut off (it showed as red past the bezel)", (cut.w, cut.h) == (6, 4)
       and all(v == 255 for v in cut.px[3::4]))
 check("textures for window, list and log", all(k in kit for k in ("bg", "list", "parchment", "sel")))
-check("plaque widens", A.plaque(kit, 300).w == 300)
 bad_base = os.environ["WOWAM_ART_BASE"]
 os.environ["WOWAM_ART_BASE"] = bad_base + "Missing/"
 for p in A.art_dir().glob("*.png"):
