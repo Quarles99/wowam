@@ -159,6 +159,15 @@ class H(BaseHTTPRequestHandler):
             return self.send({"data": hits})
         m = re.fullmatch(r"/v1/mods/(\d+)", p)
         if m: return self.send({"data": mod_obj(int(m[1]))})
+        m = re.fullmatch(r"/v1/mods/(\d+)/description", p)
+        if m:
+            name = MODS[int(m[1])][0]
+            return self.send({"data": f"<h2>{name}</h2><p>The <b>best</b> addon &amp; more. "
+                                      f"<a href=\"https://example.com/guide\">Read the guide</a>.</p>"
+                                      f"<script>alert(1)</script><ul><li>Fast</li><li>Small</li></ul>"
+                                      f"<p><img src=\"{BASE}/logo/100.png\" alt=\"screenshot\"></p>"})
+        m = re.fullmatch(r"/v1/mods/(\d+)/files/(\d+)/changelog", p)
+        if m: return self.send({"data": f"<p>Changes in {FILES[int(m[2])]['displayName']}:</p><ul><li>Fixed things</li></ul>"})
         m = re.fullmatch(r"/v1/mods/(\d+)/files", p)
         if m: return self.send({"data": [file_obj(f) for f in LIVE[int(m[1])]]})
         m = re.fullmatch(r"/v1/mods/(\d+)/files/(\d+)/download-url", p)

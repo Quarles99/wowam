@@ -2,6 +2,7 @@
 """Tkinter front-end for wowam. Run: python wowam_gui.py  (or: python wowam.py gui)"""
 from __future__ import annotations
 
+import base64
 import os
 import queue
 import random
@@ -29,7 +30,7 @@ PALETTES = {
     "warcraft": dict(bg="#1b1611", fg="#ffd100", field="#0b0907", btn="#5c0c0c", btn_active="#8c1a14",
                      border="#6b6257", sel="#4a3608", sel_fg="#ffffff", accent="#ffd100", muted="#a8a090",
                      error="#ff4040", update="#1eff00", pinned="#9d9d9d", text="#f2e8d0",
-                     log_bg="#d4ad72", log_fg="#2a1906"),
+                     log_bg="#d4ad72", log_fg="#2a1906", link="#7a1500"),
     "light": dict(bg="#f3f3f3", fg="#1f1f1f", field="#ffffff", btn="#e4e4e4", btn_active="#d4d4d4",
                   border="#c4c4c4", sel="#cfe3f7", sel_fg="#000000", accent="#1a6fd1", muted="#5f5f5f",
                   error="#b00020", update="#9a5b00", pinned="#707070"),
@@ -72,6 +73,14 @@ def wow_font_family(root, addons_dir=None) -> str:
     return tkfont.nametofont("TkDefaultFont").cget("family")
 
 
+def index_file_name(mod: dict | None, file_id) -> str | None:
+    """The zip name CurseForge gives a file, from the mod's latestFilesIndexes (no extra request)."""
+    for i in (mod or {}).get("latestFilesIndexes") or []:
+        if i.get("fileId") == file_id:
+            return i.get("filename")
+    return None
+
+
 def set_dark_titlebar(win, dark: bool) -> None:
     """Windows 10/11: make the native title bar match the theme. Silently does nothing elsewhere."""
     if os.name != "nt":
@@ -100,6 +109,10 @@ class App:
         self.busy = False
         self.q: queue.Queue = queue.Queue()
         self.next_check = 0.0
+        self.details: list = []             # open DetailsWindows (restyled and refreshed with the list)
+        self.dl_watch: wowam.DownloadWatch | None = None  # hand downloads we're waiting for (Downloads folder)
+        self.dl_queue: list = []            # finished zips waiting for the worker to be free
+        self._dl_polling = False
 
         root.title(f"WoW Addon Manager {wowam.__version__}")
         root.geometry("1200x620")
@@ -130,7 +143,7 @@ class App:
         for text, cmd in [("Check for updates", self.check), ("Update all", self.update_all),
                           ("Update selected", self.update_selected), ("Browse / Install…", self.open_install),
                           ("Install from file…", self.install_from_file), ("Manual downloads…", self.open_manual), ("Remove", self.remove), ("Pin / Unpin", self.toggle_pin),
-                          ("Scan folder", self.scan), ("Open page", self.open_page)]:
+                          ("Scan folder", self.scan), ("Details…", self.open_details_selected)]:
             b = ttk.Button(bar, text=text, command=cmd)
             b.pack(side="left", padx=(0, 4))
             self.buttons.append(b)
@@ -154,6 +167,7 @@ class App:
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")  # first, so a wide list can't squeeze it out
         self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda e: self.tree.identify_row(e.y) and self.open_details(self.tree.identify_row(e.y)))
         pane.add(tree_frame, weight=4)
 
         log_frame = ttk.Frame(pane, style="Panel.TFrame")
@@ -269,6 +283,9 @@ class App:
             self.icon_photos.clear()
             self.refresh_list()
         self.frog.restyle()
+        self.details = [d for d in self.details if d.win.winfo_exists()]
+        for d in self.details:
+            d.restyle()
         self.style_window(self.root)
         for w in self.root.winfo_children():
             if isinstance(w, tk.Toplevel):
@@ -601,6 +618,9 @@ class App:
                 self.tree.selection_add(iid)
         self.root.title(f"WoW Addon Manager — {len(items)} addons" + (f", {n_upd} updates" if n_upd else ""))
         self.want_icons([(mid, e.get("folders") or [], None) for mid, e in items])
+        self.details = [d for d in self.details if d.win.winfo_exists()]
+        for d in self.details:
+            d.refresh()
 
     # ------------------------------------------------------------ icons
     def icon_for(self, key):
@@ -656,6 +676,9 @@ class App:
         for t in self.icon_trees:
             if t.exists(key):
                 t.item(key, image=photo)
+        for d in self.details:
+            if d.key == key and d.win.winfo_exists():
+                d.icon.configure(image=photo)
 
     def selected(self):
         return list(self.tree.selection()) if self.mgr else []
@@ -755,8 +778,9 @@ class App:
         f = ttk.Frame(win, padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, wraplength=720, justify="left",
-                  text="These authors don't allow other programs to download their addons. Open each page, download "
-                       "the zip, then choose “Install zip(s)…” and wowam installs and tracks it for you.").pack(anchor="w")
+                  text="These authors don't allow other programs to download their addons. Open each page and download "
+                       "the zip: wowam installs it when it lands in your Downloads folder (or choose “Install zip(s)…”), "
+                       "then keeps tracking it.").pack(anchor="w")
         # Buttons and message are packed (from the bottom) before the list, so a short window
         # shrinks the list instead of cutting off the buttons.
         row = ttk.Frame(f)
@@ -811,7 +835,9 @@ class App:
             return self.manual_msg.set("Select an addon first (or use “Open all”).")
         for i in ids[:10]:
             if i in items:
-                webbrowser.open(self.mgr.manual_url(items[i]))
+                p = items[i]
+                webbrowser.open(self.mgr.manual_url(p))
+                self.watch_download(i, p["entry"].get("name", i), [index_file_name(p.get("mod"), p.get("latest_file_id"))])
 
     def manual_install(self):
         paths = filedialog.askopenfilenames(parent=self.manual_win, title="Pick the downloaded addon zip(s)",
@@ -831,12 +857,63 @@ class App:
                 self.log(f"! {e}".replace("wowam install-file <downloaded.zip>", "“Install from file…”"))
                 url = next((w for w in str(e).split() if w.startswith("https://")), "").rstrip(",.")
                 if url:
+                    if e.file and "/files/" not in url:
+                        url = f"{url.rstrip('/')}/files/{e.file['id']}"  # straight to the file to download
                     webbrowser.open(url)
+                    if e.mod:
+                        self.ui(lambda m=e.mod, f=e.file: self.watch_download(
+                            str(m["id"]), m.get("name", ""), [(f or {}).get("fileName")]))
 
-    def open_page(self):
-        for i in self.selected()[:3]:
-            url = self.mgr.installed[i].get("url") or f"https://www.curseforge.com/wow/addons/{self.mgr.installed[i].get('slug')}"
-            webbrowser.open(url)
+    def open_details_selected(self):
+        ids = self.selected()
+        if not ids:
+            return messagebox.showinfo("Details", "Select an addon first.")
+        for i in ids[:3]:
+            self.open_details(i)
+
+    def open_details(self, key, mod=None):
+        """The addon's description, latest file, changelog and install/download button, in a window of its own."""
+        if not self.mgr and not self._init_manager():
+            return self.setup()
+        for d in self.details:
+            if d.key == str(key) and d.win.winfo_exists():
+                d.win.deiconify()
+                d.win.lift()
+                return d
+        return DetailsWindow(self, str(key), mod)
+
+    # ------------------------------------------------------------ hand downloads
+    def watch_download(self, key, name, file_names=()) -> bool:
+        """Wait for a zip the user is downloading in their browser and install it once it's complete."""
+        if self.dl_watch is None:
+            folder = wowam.downloads_dir(self.cfg)
+            if not folder:
+                self.log("! Couldn't find your Downloads folder; once the zip is downloaded, use “Install from file…”.")
+                return False
+            self.dl_watch = wowam.DownloadWatch(folder)
+        self.dl_watch.expect(str(key), name, [f for f in file_names if f])
+        self.log(f"  · Waiting for {name or key} in {self.dl_watch.folder}; it installs when the download finishes.")
+        if not self._dl_polling:
+            self._dl_polling = True
+            self.root.after(1500, self._poll_downloads)
+        return True
+
+    def _poll_downloads(self):
+        w = self.dl_watch
+        for path, key in (w.poll() if w else []):
+            if key:
+                self.dl_queue.append(str(path))
+            elif messagebox.askyesno("Install downloaded zip?",
+                                     f"{path.name} just finished downloading. Is it an addon you want wowam to "
+                                     f"install? (The zip is deleted after it installs.)", parent=self.root):
+                self.dl_queue.append(str(path))
+        if self.dl_queue and not self.busy:
+            paths, self.dl_queue = self.dl_queue, []
+            self._install_zips(paths)
+        if (w and w.active) or self.dl_queue:
+            self.root.after(1500, self._poll_downloads)
+        else:
+            self._dl_polling = False
 
     # ------------------------------------------------------------ install dialog
     def open_install(self):
@@ -910,8 +987,9 @@ class App:
                         note += (f" Your key can't search by name, so I looked through the {r['scanned']} most "
                                  f"popular addons." + (" Less popular ones may be missing: paste an ID or "
                                                        "CurseForge URL and press Install." if r.get("truncated") else ""))
-                    info.set(f"{describe(len(tree.get_children()))}{note}  “Manual download” addons open their "
-                             f"CurseForge page; download the zip, then use “Install from file…”.")
+                    info.set(f"{describe(len(tree.get_children()))}{note}  Double-click an addon for its details. "
+                             f"“Manual download” addons open their CurseForge page; wowam installs the zip once "
+                             f"it's in your Downloads folder.")
                 self.ui(show)
             threading.Thread(target=bg, daemon=True).start()
 
@@ -952,17 +1030,25 @@ class App:
             for u in urls:
                 webbrowser.open(u)
 
+        def details(iid=None):
+            ids = [iid] if iid else list(tree.selection())[:3]
+            if not ids:
+                return info.set("Select an addon first.")
+            for i in ids:
+                self.open_details(i, shown_mods.get(i))
+
         def copy_ids():
             win.clipboard_clear()
             win.clipboard_append(" ".join(tree.selection()))
 
         more_btn = ttk.Button(browse_bar, text="Load more", command=lambda: browse(append=True))
         more_btn.pack(side="left")
-        ttk.Button(browse_bar, text="CurseForge page", command=open_pages).pack(side="right")
+        ttk.Button(browse_bar, text="Details…", command=details).pack(side="right")
 
         p = self.pal
         menu = tk.Menu(win, tearoff=0, background=p["field"], foreground=p["fg"], activebackground=p["sel"],
                        activeforeground=p["sel_fg"], borderwidth=0)
+        menu.add_command(label="Details…", command=details)
         menu.add_command(label="Open CurseForge page", command=open_pages)
         menu.add_command(label="Install", command=do_install)
         menu.add_command(label="Copy project ID", command=copy_ids)
@@ -982,7 +1068,7 @@ class App:
 
         ent.bind("<Return>", do_search)
         sort_box.bind("<<ComboboxSelected>>", on_sort)
-        tree.bind("<Double-1>", lambda _: do_install())
+        tree.bind("<Double-1>", lambda e: tree.identify_row(e.y) and details(tree.identify_row(e.y)))
         ttk.Button(top, text="Search", command=do_search).pack(side="left", padx=4)
         ttk.Button(top, text="Install", command=do_install).pack(side="left")
         browse()
@@ -1109,6 +1195,352 @@ class App:
             row=r, column=0, sticky="w", pady=(10, 0))
         ttk.Button(f, text="Save", command=save).grid(row=r, column=1, sticky="e", pady=(10, 0))
         f.columnconfigure(1, weight=1)
+
+
+class DetailsWindow:
+    """An addon's page inside wowam, from the CurseForge API rather than the website: its description (or a GitHub
+    addon's release notes), the latest file for this game version and its changelog, and the matching action:
+    Install, Update, or for addons whose author blocks third-party downloads, "Download on CurseForge" (the
+    browser fetches the zip; App.watch_download installs it when it lands in the Downloads folder)."""
+    IMG_W, MAX_IMGS, IMG_BYTES = 600, 24, 4_000_000
+
+    def __init__(self, app: "App", key: str, mod: dict | None = None):
+        self.app, self.key = app, str(key)
+        self.mod, self.file, self.release = mod, None, None
+        self.html = {}           # "description" / "changelog" -> HTML, once loaded
+        self.view = "description"
+        self.gen = 0             # bumped per shown view, so images from an older view are dropped
+        self.photos: list = []   # Tk forgets images nobody references
+        self.links: dict = {}    # text tag -> url
+        entry = app.mgr.installed.get(self.key, {})
+        self.name = (mod or {}).get("name") or entry.get("name") or self.key
+        win = self.win = tk.Toplevel(app.root)
+        app.style_window(win)
+        win.title(self.name)
+        win.geometry("760x640")
+        win.minsize(480, 360)
+
+        head = ttk.Frame(win, padding=(12, 12, 12, 6))
+        head.pack(fill="x")
+        self.icon = ttk.Label(head, image=app.icon_for(self.key))
+        self.icon.pack(side="left", anchor="n", padx=(0, 10))
+        words = ttk.Frame(head)
+        words.pack(side="left", fill="x", expand=True)
+        ttk.Label(words, text=self.name, font=app.fonts["title"]).pack(anchor="w")
+        self.meta = tk.StringVar(value="Loading…")
+        self.meta_lbl = ttk.Label(words, textvariable=self.meta)
+        self.meta_lbl.pack(anchor="w")
+        self.summary = tk.StringVar(value=(mod or {}).get("summary", ""))
+        ttk.Label(words, textvariable=self.summary, wraplength=640, justify="left").pack(anchor="w", pady=(4, 0))
+
+        # bottom first, so a short window shrinks the text instead of cutting off the buttons
+        row = ttk.Frame(win, padding=(12, 4, 12, 12))
+        row.pack(side="bottom", fill="x")
+        self.action = ttk.Button(row, text="…", command=self.do_action)
+        self.action.pack(side="left")
+        self.action.state(["disabled"])
+        self.site_btn = ttk.Button(row, text="View on CurseForge", command=self.open_site)
+        self.site_btn.pack(side="left", padx=6)
+        ttk.Button(row, text="Close", command=win.destroy).pack(side="right")
+        self.file_info = tk.StringVar()
+        ttk.Label(win, textvariable=self.file_info, padding=(12, 2), wraplength=720, justify="left").pack(
+            side="bottom", fill="x")
+
+        tabs = ttk.Frame(win, padding=(12, 0, 12, 4))
+        tabs.pack(fill="x")
+        self.tab_btns = {"description": ttk.Button(tabs, text="Description", command=lambda: self.show("description")),
+                         "changelog": ttk.Button(tabs, text="Changelog", command=lambda: self.show("changelog"))}
+        for b in self.tab_btns.values():
+            b.pack(side="left", padx=(0, 4))
+        box = ttk.Frame(win, style="Panel.TFrame", padding=9 if app.wow_theme_ready and app.theme_name == "warcraft" else 0)
+        box.pack(fill="both", expand=True, padx=12)
+        self.box = box
+        t = self.text = tk.Text(box, wrap="word", padx=16, pady=12, borderwidth=0, highlightthickness=0,
+                                cursor="arrow", undo=False, height=10)
+        sb = ttk.Scrollbar(box, orient="vertical", command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        t.pack(side="left", fill="both", expand=True)
+        t.tag_bind("link", "<Enter>", lambda _e: t.configure(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda _e: t.configure(cursor="arrow"))
+        menu = tk.Menu(t, tearoff=0)
+        menu.add_command(label="Copy", command=self.copy)
+        t.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+        self.fonts = {k: tkfont.Font(win) for k in ("body", "h1", "h2", "h3", "b", "i", "code")}
+        self.restyle()
+        self._set_text([("text", "Loading…", (), None)])
+        app.details.append(self)
+        self.load()
+
+    # ------------------------------------------------------------ look
+    def restyle(self):
+        app, p = self.app, self.app.pal
+        wow = app.theme_name == "warcraft"
+        bg, fg = (p.get("log_bg", p["field"]), p.get("log_fg", p["fg"])) if wow else (p["field"], p["fg"])
+        family = app.wow_family if wow else app.plain_fonts["TkTextFont"]
+        self.fonts["body"].configure(family=family, size=11)
+        for k, size in (("h1", 17), ("h2", 15), ("h3", 12)):
+            self.fonts[k].configure(family=family, size=size, weight="bold")
+        self.fonts["b"].configure(family=family, size=11, weight="bold")
+        self.fonts["i"].configure(family=family, size=11, slant="italic")
+        self.fonts["code"].configure(**tkfont.nametofont("TkFixedFont").actual())
+        t = self.text
+        t.configure(background=bg, foreground=fg, insertbackground=fg, selectbackground=p["sel"],
+                    selectforeground=p["sel_fg"], font=self.fonts["body"])
+        for k in ("h1", "h2", "h3", "b", "i", "code"):
+            t.tag_configure(k, font=self.fonts[k])
+        t.tag_configure("h1", spacing3=4)
+        t.tag_configure("h2", spacing3=3)
+        t.tag_configure("pre", font=self.fonts["code"], lmargin1=12, lmargin2=12)
+        t.tag_configure("quote", lmargin1=24, lmargin2=24, foreground=p["muted"] if not wow else fg)
+        t.tag_configure("li", lmargin2=22)
+        t.tag_configure("u", underline=True)
+        t.tag_configure("s", overstrike=True)
+        t.tag_configure("link", foreground=p.get("link", p["accent"]), underline=True)
+        t.tag_raise("link")
+        self.meta_lbl.configure(foreground=p["muted"])
+
+    # ------------------------------------------------------------ data
+    def load(self):
+        mgr, key = self.app.mgr, self.key
+        entry = mgr.installed.get(key, {})
+
+        def bg():
+            try:
+                if key.startswith("gh:"):
+                    result = ("gh", wowam._github_latest(entry.get("repo") or key[3:]))
+                else:
+                    mod = mgr.cf.mod(int(key))
+                    html = mgr.cf.description(mod["id"])
+                    ch = wowam.CHANNELS.get(entry.get("channel") or "", mgr.channel)
+                    fid = mgr.latest_file_id(mod, ch)
+                    file = mgr.cf.files([fid])[0] if fid else None
+                    result = ("cf", mod, html, file)
+                err = None
+            except (wowam.WowamError, ValueError) as e:
+                result, err = None, str(e)
+            except Exception as e:  # keep the window usable
+                result, err = None, f"Unexpected error: {e!r}"
+            self.app.ui(lambda: self._loaded(result, err))
+        threading.Thread(target=bg, daemon=True).start()
+
+    def _loaded(self, result, err):
+        if not self.win.winfo_exists():
+            return
+        if err:
+            self.meta.set("")
+            self._set_text([("text", f"Couldn't load the details: {err}", (), None)])
+            return self.refresh()
+        if result[0] == "gh":
+            rel = self.release = result[1]
+            self.meta.set(f"GitHub release {rel.get('tag_name', '')} · {str(rel.get('published_at', ''))[:10]}")
+            self.html["description"] = None
+            self.tab_btns["changelog"].pack_forget()
+            self.tab_btns["description"].configure(text="Release notes")
+            self.site_btn.configure(text="View on GitHub")
+        else:
+            _, mod, html, file = result
+            self.mod, self.file = mod, file
+            self.html["description"] = html
+            authors = ", ".join(a.get("name", "") for a in (mod.get("authors") or [])[:3] if a.get("name"))
+            bits = [f"by {authors}" if authors else "", f"{mod.get('downloadCount', 0):,.0f} downloads",
+                    f"updated {str(mod.get('dateModified', ''))[:10]}" if mod.get("dateModified") else ""]
+            self.meta.set(" · ".join(b for b in bits if b))
+            self.summary.set(mod.get("summary", ""))
+            if not file:
+                self.tab_btns["changelog"].state(["disabled"])
+            self.app.want_icons([(self.key, self.app.mgr.installed.get(self.key, {}).get("folders") or (),
+                                  wowam_art.logo_url(mod))])
+        self.show("description")
+        self.refresh()
+
+    def show(self, view):
+        self.view = view
+        for k, b in self.tab_btns.items():
+            b.state(["disabled" if k == view else "!disabled"])
+        if view == "changelog" and not self.file:
+            self.tab_btns["changelog"].state(["disabled"])
+        if self.release is not None:
+            body = (self.release.get("body") or "").strip() or "This release has no notes."
+            return self._set_text([("text", body, (), None)])
+        html = self.html.get(view)
+        if html is None and view == "changelog":
+            self._set_text([("text", "Loading…", (), None)])
+            mod_id, fid = self.mod["id"], self.file["id"]
+
+            def bg():
+                try:
+                    h = self.app.mgr.cf.changelog(mod_id, fid)
+                except wowam.WowamError as e:
+                    h = f"<p>Couldn't load the changelog: {e}</p>"
+                self.app.ui(lambda: self._changelog(h))
+            return threading.Thread(target=bg, daemon=True).start()
+        runs = wowam.description_runs(html or "", base="https://www.curseforge.com/")
+        if view == "changelog" and self.file:
+            runs = [("text", (self.file.get("displayName") or self.file.get("fileName", "")) + "\n\n", ("h2",), None)] + runs
+        self._set_text(runs or [("text", "The author hasn't written a description." if view == "description"
+                                 else "No changelog for this file.", (), None)])
+
+    def _changelog(self, html):
+        if self.win.winfo_exists():
+            self.html["changelog"] = html
+            if self.view == "changelog":
+                self.show("changelog")
+
+    def _set_text(self, runs):
+        t = self.text
+        self.gen += 1
+        self.photos.clear()
+        for tag in self.links:
+            t.tag_delete(tag)
+        self.links.clear()
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        for m in [m for m in t.mark_names() if m.startswith("img")]:
+            t.mark_unset(m)
+        imgs = []
+        for r in runs:
+            if r[0] == "text":
+                t.insert("end", r[1], r[2] + self._link_tags(r[3]))
+            elif len(imgs) < self.MAX_IMGS:
+                mark = f"img{len(imgs)}"
+                t.mark_set(mark, "end-1c")
+                t.mark_gravity(mark, "left")
+                imgs.append((mark, r[1], r[2], r[3]))
+            else:
+                t.insert("end", f"[image{': ' + r[2] if r[2] else ''}]", self._link_tags(r[3] or r[1]))
+        t.configure(state="disabled")
+        t.yview_moveto(0)
+        if imgs:
+            self._load_images(imgs, self.gen)
+
+    def _link_tags(self, url):
+        if not url:
+            return ()
+        tag = f"href{len(self.links)}"
+        self.links[tag] = url
+        self.text.tag_bind(tag, "<Button-1>", lambda _e, u=url: webbrowser.open(u))
+        return ("link", tag)
+
+    def _load_images(self, imgs, gen):
+        """Fetch the description's pictures on a worker thread. PNG and GIF go to Tk as they are (it decodes them
+        natively, fast); baseline JPEG is decoded by wowam_art and handed over as PNG; anything else stays a link."""
+        def bg():
+            for mark, src, alt, href in imgs:
+                if gen != self.gen:
+                    return
+                data = None
+                try:
+                    raw = wowam._http_get(src, self.IMG_BYTES)
+                    if raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:6] in (b"GIF87a", b"GIF89a"):
+                        data = base64.b64encode(raw).decode("ascii")
+                    elif raw[:2] == b"\xff\xd8":
+                        data = wowam_art.decode_jpeg(raw).tk_data()
+                except Exception:  # a broken or unsupported picture becomes a link to it
+                    data = None
+                self.app.ui(lambda m=mark, d=data, a=alt, s=src, h=href: self._put_image(gen, m, d, a, s, h))
+        threading.Thread(target=bg, daemon=True).start()
+
+    def _put_image(self, gen, mark, data, alt, src, href):
+        if gen != self.gen or not self.win.winfo_exists():
+            return
+        t = self.text
+        t.configure(state="normal")
+        try:
+            photo = None
+            if data:
+                try:
+                    photo = tk.PhotoImage(master=self.win, data=data)
+                    shrink = -(-photo.width() // self.IMG_W)
+                    if shrink > 1:
+                        photo = photo.subsample(shrink)
+                except tk.TclError:
+                    photo = None
+            if photo:
+                self.photos.append(photo)
+                t.image_create(mark, image=photo, pady=4)
+                if href:
+                    for tag in self._link_tags(href):
+                        t.tag_add(tag, f"{mark}", f"{mark}+1c")
+            else:
+                t.insert(mark, f"[image{': ' + alt if alt else ''}]", self._link_tags(href or src))
+        finally:
+            t.configure(state="disabled")
+
+    # ------------------------------------------------------------ actions
+    def site_url(self) -> str:
+        if self.key.startswith("gh:"):
+            entry = self.app.mgr.installed.get(self.key, {})
+            return f"https://github.com/{entry.get('repo') or self.key[3:]}"
+        entry = self.app.mgr.installed.get(self.key, {})
+        m = self.mod or {}
+        return ((m.get("links") or {}).get("websiteUrl") or entry.get("url")
+                or (f"https://www.curseforge.com/wow/addons/{m.get('slug') or entry.get('slug')}"
+                    if (m.get("slug") or entry.get("slug")) else "https://www.curseforge.com/wow"))
+
+    def open_site(self):
+        webbrowser.open(self.site_url())
+
+    def blocked(self) -> bool:
+        entry = self.app.mgr.installed.get(self.key, {})
+        return bool((self.mod or {}).get("allowModDistribution") is False or entry.get("manual"))
+
+    def refresh(self):
+        """Match the action button and file line to the addon's current state (called on every list refresh)."""
+        if not self.win.winfo_exists():
+            return
+        app, key = self.app, self.key
+        entry = app.mgr.installed.get(key) if app.mgr else None
+        pend = app.pending.get(key)
+        f = self.file
+        latest = (f.get("displayName") or f.get("fileName")) if f else None
+        have = f"Installed: {entry.get('version', '?')}." if entry else "Not installed."
+        if self.release is not None:
+            info, (text, on) = have, (("Update", True) if pend else ("Up to date", False))
+        elif not self.mod:
+            info, (text, on) = have, ("…", False)
+        elif not f:
+            info, (text, on) = f"{have} No file for this game version yet.", ("Not available", False)
+        else:
+            info = f"{have} Latest for this game version: {latest} ({str(f.get('fileDate', ''))[:10]})."
+            if entry and not pend and entry.get("file_id") is not None and entry.get("file_id") >= f["id"]:
+                text, on = "Up to date", False
+            elif self.blocked():
+                text, on = "Download on CurseForge", True
+                info += ("  The author only allows downloads from CurseForge's site: download the zip there and "
+                         "wowam installs it when it lands in your Downloads folder.")
+            else:
+                text, on = ("Update" if entry else "Install"), True
+        if app.busy:
+            on = False
+        self.file_info.set(info)
+        self.action.configure(text=text)
+        self.action.state(["!disabled" if on else "disabled"])
+
+    def do_action(self):
+        app, key = self.app, self.key
+        if self.release is None and self.blocked():
+            if not self.file:
+                return
+            url = f"{self.site_url().rstrip('/')}/files/{self.file['id']}"
+            webbrowser.open(url)
+            if app.watch_download(key, self.name, [self.file.get("fileName")]):
+                self.file_info.set(f"Waiting for {self.file.get('fileName') or 'the zip'} in "
+                                   f"{app.dl_watch.folder}… (or use “Install from file…”)")
+            return
+        if key in app.mgr.installed:
+            app.run_bg("Updating", lambda: app.mgr.update([key]), lambda _: app._after_update([key]))
+        else:
+            app.run_bg("Installing", lambda: app._install_refs([key]))
+        self.action.state(["disabled"])
+
+    def copy(self):
+        try:
+            sel = self.text.get("sel.first", "sel.last")
+        except tk.TclError:
+            sel = self.text.get("1.0", "end-1c")
+        self.text.clipboard_clear()
+        self.text.clipboard_append(sel)
 
 
 class LogView:

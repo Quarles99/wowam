@@ -95,6 +95,11 @@ ok "--delete-zip removes the zip after a successful install" '[ ! -f "$M/del-goo
 mkzip "$M/3002.zip" 2.1 300; python3 test_gui_manual.py "$M/3002.zip" | tee /tmp/gm.txt
 ok "GUI Install from file clears the update-available row" 'grep -qE "^(ok|skip)" /tmp/gm.txt'
 mkzip "$M/del-good.zip" 2.0 300; $W install-file "$M/del-good.zip" >/dev/null   # back to the old version
+python3 test_details.py | tee /tmp/dt0.txt
+ok "details: description parser, changelog API, Downloads watcher" 'grep -q "^ok" /tmp/dt0.txt'
+python3 test_gui_details.py | tee /tmp/gd.txt
+ok "GUI Details window + hand download installs from Downloads" 'grep -qE "^(ok|skip)" /tmp/gd.txt'
+mkzip "$M/del-good.zip" 2.0 300; $W install-file "$M/del-good.zip" >/dev/null   # back to the old version
 python3 - "$M/site-only.zip" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:

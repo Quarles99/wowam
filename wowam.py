@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 __version__ = "1.5.3"
@@ -69,7 +70,12 @@ class SearchForbidden(WowamError):
 
 
 class ManualDownload(WowamError):
-    """The author disabled third-party downloads; the user has to fetch the zip themselves."""
+    """The author disabled third-party downloads; the user has to fetch the zip themselves.
+    `mod` and `file` are the CurseForge records involved (when known), so a GUI can watch for the zip."""
+
+    def __init__(self, msg: str, mod: dict | None = None, file: dict | None = None):
+        super().__init__(msg)
+        self.mod, self.file = mod, file
 
 
 GITHUB_API = os.environ.get("WOWAM_GITHUB_API", "https://api.github.com").rstrip("/")
@@ -456,6 +462,283 @@ class CurseForge:
                 time.sleep(2 ** attempt)
         raise WowamError("Unreachable")
 
+    def description(self, mod_id: int) -> str:
+        """The addon's long description (HTML), the text its CurseForge page shows."""
+        return self._request(f"/v1/mods/{mod_id}/description").get("data") or ""
+
+    def changelog(self, mod_id: int, file_id: int) -> str:
+        """One file's changelog (HTML)."""
+        return self._request(f"/v1/mods/{mod_id}/files/{file_id}/changelog").get("data") or ""
+
+
+# --------------------------------------------------------------------------- addon details
+_BLOCKS = {"p", "div", "section", "article", "header", "footer", "table", "tr", "blockquote", "pre",
+           "ul", "ol", "dl", "dt", "dd", "figure", "figcaption", "details", "summary", "center"}
+_HEADINGS = {"h1": "h1", "h2": "h2", "h3": "h3", "h4": "h3", "h5": "h3", "h6": "h3"}
+_INLINE = {"b": "b", "strong": "b", "i": "i", "em": "i", "u": "u", "code": "code", "kbd": "code", "tt": "code",
+           "s": "s", "strike": "s", "del": "s"}
+
+
+class _DescriptionParser(HTMLParser):
+    def __init__(self, base: str = ""):
+        super().__init__(convert_charrefs=True)
+        self.base = base
+        self.out: list = []      # ("text", str, tags, href) | ("img", src, alt, href)
+        self.styles: list = []   # open inline/heading/pre/quote tags
+        self.links: list = []    # hrefs of open <a> tags
+        self.lists: list = []    # [kind, counter] per open <ul>/<ol>
+        self.skip = 0            # inside <script>/<style>
+        self.at_line_start = True
+        self.pending_space = False
+
+    def _tail_newlines(self) -> int:
+        n = 0
+        for item in reversed(self.out):
+            if item[0] != "text":
+                return n
+            t = item[1]
+            stripped = t.rstrip("\n")
+            n += len(t) - len(stripped)
+            if stripped:
+                return n
+        return 99  # nothing yet: no blank lines at the very top
+
+    def _break(self, lines: int = 1) -> None:
+        have = self._tail_newlines()
+        if have < lines:
+            self._emit("\n" * (lines - have), raw=True)
+        self.at_line_start, self.pending_space = True, False
+
+    def _href(self):
+        return self.links[-1] if self.links else None
+
+    def _emit(self, text: str, raw: bool = False, plain: bool = False) -> None:
+        tags = tuple(t for t in dict.fromkeys(self.styles) if not plain or t not in ("b", "i", "u", "s", "code"))
+        href = None if plain else self._href()  # plain: a space between words, never underlined as a link
+        if not raw:
+            self.at_line_start = text.endswith("\n")
+        last = self.out[-1] if self.out else None
+        if last and last[0] == "text" and last[2] == tags and last[3] == href:
+            self.out[-1] = ("text", last[1] + text, tags, href)
+        else:
+            self.out.append(("text", text, tags, href))
+
+    def _url(self, url: str | None) -> str | None:
+        url = (url or "").strip()
+        if url.startswith("//"):
+            url = "https:" + url
+        url = urllib.parse.urljoin(self.base, url) if self.base else url
+        return url if url.lower().startswith(("https://", "http://")) else None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in ("script", "style", "head", "title", "iframe", "noscript"):
+            self.skip += 1
+        elif tag == "br":
+            self._emit("\n", raw=True)
+            self.at_line_start, self.pending_space = True, False
+        elif tag == "hr":
+            self._break(1)
+            self._emit("\u2500" * 24 + "\n", raw=True)
+        elif tag in _HEADINGS:
+            self._break(2)
+            self.styles.append(_HEADINGS[tag])
+        elif tag in ("ul", "ol"):
+            self._break(1 if self.lists else 2)
+            self.lists.append([tag, 0])
+        elif tag == "li":
+            self._break(1)
+            depth = max(1, len(self.lists))
+            kind = self.lists[-1] if self.lists else ["ul", 0]
+            kind[1] += 1
+            mark = f"{kind[1]}." if kind[0] == "ol" else "\u2022"
+            self.styles.append("li")
+            self._emit("    " * (depth - 1) + mark + " ", raw=True)
+            self.at_line_start = True
+        elif tag in _INLINE:
+            self.styles.append(_INLINE[tag])
+        elif tag == "a":
+            self.links.append(self._url(a.get("href")))
+        elif tag == "img":
+            src = self._url(a.get("src") or a.get("data-src"))
+            if src:
+                self.out.append(("img", src, (a.get("alt") or "").strip(), self._href()))
+                self.at_line_start = self.pending_space = False
+        elif tag in _BLOCKS:
+            self._break(2 if tag in ("p", "pre", "blockquote", "table") else 1)
+            if tag == "pre":
+                self.styles.append("pre")
+            elif tag == "blockquote":
+                self.styles.append("quote")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "head", "title", "iframe", "noscript"):
+            self.skip = max(0, self.skip - 1)
+            return
+        style = {**_HEADINGS, **_INLINE, "li": "li", "pre": "pre", "blockquote": "quote"}.get(tag)
+        if style and style in self.styles:
+            del self.styles[len(self.styles) - 1 - self.styles[::-1].index(style)]
+        if tag == "a" and self.links:
+            self.links.pop()
+        elif tag in _HEADINGS:
+            self._break(1)
+        elif tag in ("ul", "ol"):
+            if self.lists:
+                self.lists.pop()
+            self._break(1 if self.lists else 2)
+        elif tag in _BLOCKS:
+            self._break(2 if tag in ("p", "pre", "blockquote", "table") else 1)
+
+    def handle_data(self, data):
+        if self.skip:
+            return
+        if "pre" in self.styles:
+            self._emit(data)
+            return
+        words = data.split()
+        if not words:
+            self.pending_space = self.pending_space or bool(data) and not self.at_line_start
+            return
+        if (data[:1].isspace() or self.pending_space) and not self.at_line_start:
+            self._emit(" ", plain=True)
+        self.pending_space = data[-1:].isspace()
+        self._emit(" ".join(words))
+
+
+def description_runs(html: str, base: str = "") -> list:
+    """Turn a CurseForge description or changelog (HTML) into runs a text view can show:
+    ("text", text, tags, href) with tags from h1 h2 h3 b i u s code pre quote li, and ("img", url, alt, href).
+    Scripts, styles and embedded frames are dropped; only http(s) links and images are kept."""
+    p = _DescriptionParser(base)
+    try:
+        p.feed(html or "")
+        p.close()
+    except Exception:  # malformed markup: show what was understood so far
+        pass
+    out = p.out
+    while out and out[-1][0] == "text" and not out[-1][1].strip():
+        out.pop()
+    if out and out[-1][0] == "text":
+        out[-1] = ("text", out[-1][1].rstrip(), out[-1][2], out[-1][3])
+    return out
+
+
+def description_text(html: str) -> str:
+    """Plain-text version of a description (images become [image: alt])."""
+    return "".join(r[1] if r[0] == "text" else f"[image{': ' + r[2] if r[2] else ''}]"
+                   for r in description_runs(html))
+
+
+def downloads_dir(cfg: dict | None = None) -> Path | None:
+    """The folder the user's browser saves downloads to: config `downloads_dir` / WOWAM_DOWNLOADS_DIR, else the
+    OS's Downloads folder (Windows known folder, XDG user-dirs on Linux), else ~/Downloads."""
+    for v in (os.environ.get("WOWAM_DOWNLOADS_DIR"), (cfg or {}).get("downloads_dir")):
+        if v and Path(v).expanduser().is_dir():
+            return Path(v).expanduser()
+    found = None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD),
+                            ("d", ctypes.c_ubyte * 8)]
+            fid = GUID(0x374DE290, 0x123F, 0x4565, (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+            buf = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(fid), 0, None, ctypes.byref(buf)) == 0:
+                found = Path(buf.value)
+                ctypes.windll.ole32.CoTaskMemFree(buf)
+        except Exception:
+            found = None
+    else:
+        try:
+            dirs = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
+            m = re.search(r'^XDG_DOWNLOAD_DIR="([^"]+)"', dirs.read_text(encoding="utf-8"), re.M)
+            if m:
+                found = Path(m[1].replace("$HOME", str(Path.home())))
+        except OSError:
+            pass
+    for d in (found, Path.home() / "Downloads"):
+        if d and d.is_dir():
+            return d
+    return None
+
+
+def _zip_key(name: str) -> str:
+    """Compare zip names the way browsers rename repeat downloads ("x(1).zip", "x (1).zip")."""
+    return re.sub(r"\s*\(\d+\)(?=\.zip$)", "", (name or "").lower())
+
+
+class DownloadWatch:
+    """Waits for zips the user downloads by hand (addons whose authors block third-party downloads) to land in
+    the Downloads folder. expect() starts waiting for an addon; poll() returns finished zips that appeared since,
+    as (path, key) with key = the addon whose expected file name matches, else None (some zip: ask the user).
+    A zip counts once its size held still between two polls and the browser's partial file is gone."""
+
+    def __init__(self, folder, ttl: float = 1800):
+        self.folder = Path(folder)
+        self.ttl = ttl
+        self.waiting: dict = {}   # key -> {"name", "files": set of _zip_key names, "until"}
+        self.before: dict = {}    # zip name -> (size, mtime) when watching began: not new
+        self.sizes: dict = {}     # zip name -> size seen at the last poll
+        self.handed: set = set()  # (name, size, mtime) already returned
+
+    def _zips(self) -> dict:
+        out = {}
+        try:
+            with os.scandir(self.folder) as it:
+                for e in it:
+                    if e.name.lower().endswith(".zip") and e.is_file():
+                        st = e.stat()
+                        out[e.name] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            pass
+        return out
+
+    @property
+    def active(self) -> bool:
+        return bool(self.waiting)
+
+    def expect(self, key: str, name: str, file_names=(), now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if not self.waiting:
+            self.before, self.sizes = self._zips(), {}
+        files = {_zip_key(f) for f in file_names if f}
+        prev = self.waiting.get(key)
+        self.waiting[key] = {"name": name, "files": files | (prev["files"] if prev else set()), "until": now + self.ttl}
+
+    def cancel(self, key: str) -> None:
+        self.waiting.pop(key, None)
+
+    def poll(self, now: float | None = None) -> list:
+        now = time.time() if now is None else now
+        for k in [k for k, w in self.waiting.items() if w["until"] < now]:
+            del self.waiting[k]
+        if not self.waiting:
+            return []
+        zips, ready = self._zips(), []
+        try:  # Firefox writes "x.zip.part" next to an empty "x.zip"; Chromium writes "x.zip.crdownload"
+            partial = {n.rsplit(".", 1)[0] for n in os.listdir(self.folder)
+                       if n.lower().endswith((".part", ".crdownload"))}
+        except OSError:
+            partial = set()
+        for name, (size, mtime) in zips.items():
+            if self.before.get(name) == (size, mtime) or (name, size, mtime) in self.handed:
+                continue
+            if size == 0 or name in partial:
+                self.sizes[name] = size
+                continue
+            if self.sizes.get(name) != size:  # still growing (or first seen): look again next time
+                self.sizes[name] = size
+                continue
+            self.handed.add((name, size, mtime))
+            key = next((k for k, w in self.waiting.items() if _zip_key(name) in w["files"]), None)
+            if key:
+                del self.waiting[key]
+            ready.append((self.folder / name, key))
+        return ready
+
 
 # --------------------------------------------------------------------------- manager
 
@@ -650,7 +933,8 @@ class Manager:
             raise ManualDownload(
                 f"{mod['name']}: the author has disabled third-party downloads for this addon. "
                 f"Download it yourself from {mod.get('links', {}).get('websiteUrl') or 'its CurseForge page'}, "
-                f"then run: wowam install-file <downloaded.zip>  (wowam will keep checking it for updates).")
+                f"then run: wowam install-file <downloaded.zip>  (wowam will keep checking it for updates).",
+                mod=mod, file=file)
         self.log(f"  ↓ {mod['name']}  {file.get('displayName') or file.get('fileName')}")
         staging, new_folders = self._extract(self.cf.download(url), mod["name"])
         self._commit(mod, staging, new_folders, file=file, pinned=pinned, channel=channel)
