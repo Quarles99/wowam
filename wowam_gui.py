@@ -885,12 +885,15 @@ class App:
     # ------------------------------------------------------------ hand downloads
     def watch_download(self, key, name, file_names=()) -> bool:
         """Wait for a zip the user is downloading in their browser and install it once it's complete."""
+        folder = wowam.downloads_dir(self.cfg)
+        if not folder:
+            self.log("! Couldn't find your Downloads folder (pick one in Settings); once the zip is downloaded, "
+                     "use “Install from file…”.")
+            return False
         if self.dl_watch is None:
-            folder = wowam.downloads_dir(self.cfg)
-            if not folder:
-                self.log("! Couldn't find your Downloads folder; once the zip is downloaded, use “Install from file…”.")
-                return False
             self.dl_watch = wowam.DownloadWatch(folder)
+        else:
+            self.dl_watch.move(folder)  # the folder may have been changed in Settings
         self.dl_watch.expect(str(key), name, [f for f in file_names if f])
         self.log(f"  · Waiting for {name or key} in {self.dl_watch.folder}; it installs when the download finishes.")
         if not self._dl_polling:
@@ -1091,7 +1094,10 @@ class App:
             "auto_update": tk.BooleanVar(value=bool(self.cfg.get("auto_update"))),
             "install_dependencies": tk.BooleanVar(value=bool(self.cfg.get("install_dependencies", True))),
             "check_for_updates": tk.BooleanVar(value=bool(self.cfg.get("check_for_updates", True))),
+            # shown as the folder in use; saved as "" (follow the system) unless the user picked another one
+            "downloads_dir": tk.StringVar(value=str(wowam.downloads_dir(self.cfg) or "")),
         }
+        auto_downloads = wowam.downloads_dir()
         r = 0
 
         def row(label, widget, extra=None):
@@ -1124,6 +1130,18 @@ class App:
         ttk.Entry(dir_row, textvariable=v["addons_dir"], width=46).pack(side="left", fill="x", expand=True)
         ttk.Button(dir_row, text="Browse", command=browse).pack(side="left", padx=2)
         row("AddOns folder", dir_row, ttk.Button(f, text="Detect", command=detect))
+
+        def browse_downloads():
+            d = filedialog.askdirectory(parent=win, title="Folder your browser saves downloads to",
+                                        initialdir=v["downloads_dir"].get() or None)
+            if d:
+                v["downloads_dir"].set(str(Path(d)))
+
+        dl_row = ttk.Frame(f)
+        ttk.Entry(dl_row, textvariable=v["downloads_dir"], width=46).pack(side="left", fill="x", expand=True)
+        ttk.Button(dl_row, text="Browse", command=browse_downloads).pack(side="left", padx=2)
+        row("Downloads folder (watched for addon zips)", dl_row,
+            ttk.Button(f, text="Default", command=lambda: v["downloads_dir"].set(str(auto_downloads or ""))))
         row("Game flavor", ttk.Combobox(f, textvariable=v["flavor"], values=["auto", "forever", "retail", "classic"]))
         row("Release channel", ttk.Combobox(f, textvariable=v["channel"], values=list(wowam.CHANNELS), state="readonly"))
         def pick_font():
@@ -1170,6 +1188,11 @@ class App:
         ttk.Button(bg_frame, text="Disable", command=unsched).pack(side="left", padx=4)
 
         def save():
+            dl = v["downloads_dir"].get().strip()
+            if dl and not Path(dl).expanduser().is_dir():
+                return messagebox.showerror("Settings", f"The Downloads folder doesn't exist:\n{dl}", parent=win)
+            if dl and auto_downloads and Path(dl).expanduser() == auto_downloads:
+                v["downloads_dir"].set("")  # the system's own folder: keep following it
             for k, var in v.items():
                 val = var.get()
                 if k == "auto_check_minutes":
@@ -1180,6 +1203,11 @@ class App:
                 self.cfg[k] = (wowam.clean_api_key(val) if k == "api_key" else val.strip()) if isinstance(val, str) else val
             wowam.save_config(self.cfg)
             win.destroy()
+            if self.dl_watch and self.dl_watch.active:  # downloads being waited for: look in the new folder
+                folder = wowam.downloads_dir(self.cfg)
+                if folder and folder != self.dl_watch.folder:
+                    self.dl_watch.move(folder)
+                    self.log(f"  · Now waiting for downloads in {folder}.")
             self.apply_theme()
             if self._init_manager():
                 self.pending.clear()
@@ -1195,6 +1223,8 @@ class App:
             row=r, column=0, sticky="w", pady=(10, 0))
         ttk.Button(f, text="Save", command=save).grid(row=r, column=1, sticky="e", pady=(10, 0))
         f.columnconfigure(1, weight=1)
+        win.vars, win.save = v, save  # for tests
+        return win
 
 
 class DetailsWindow:

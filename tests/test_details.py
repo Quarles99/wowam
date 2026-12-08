@@ -92,4 +92,16 @@ check("unmatched zip offered without a key", w.poll(now) == [(dl / "mystery.zip"
 check("unmatched zip doesn't end the watch", w.active)
 check("watch expires", w.poll(now + 61) == [] and not w.active)
 
+# --- the watched folder can change while waiting (Settings)
+dl2 = Path(tempfile.mkdtemp())
+(dl2 / "already.zip").write_bytes(b"PK old")
+w.expect("300", "NoDist", ["3003.zip"], now=now)
+w.move(dl2)
+check("moved watch keeps waiting", w.active and w.folder == dl2)
+(dl / "3003.zip").write_bytes(b"PK wrong folder")
+(dl2 / "3003.zip").write_bytes(b"PK right folder")
+w.poll(now)
+check("moved watch finds the zip in the new folder only", w.poll(now) == [(dl2 / "3003.zip", "300")])
+check("unusable configured folder falls back", wowam.downloads_dir({"downloads_dir": str(dl / "missing")}) != dl / "missing")
+
 print("ok" if not problems else "FAIL: " + "; ".join(problems))

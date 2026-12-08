@@ -143,6 +143,7 @@ DEFAULT_CONFIG = {
     "auto_update": False,
     "theme": "warcraft",  # GUI look: warcraft (classic WoW UI art), or plain auto (follow the OS), light or dark
     "check_for_updates": True,  # once a day, look for a newer wowam on GitHub (the GUI offers a one-click update)
+    "downloads_dir": "",  # folder watched for hand-downloaded zips; empty = the system's Downloads folder
 }
 THEMES = ("warcraft", "auto", "light", "dark")
 
@@ -710,6 +711,12 @@ class DownloadWatch:
 
     def cancel(self, key: str) -> None:
         self.waiting.pop(key, None)
+
+    def move(self, folder) -> None:
+        """Watch another folder from now on (the setting changed); zips already in it don't count as new."""
+        if Path(folder) != self.folder:
+            self.folder = Path(folder)
+            self.before, self.sizes = self._zips(), {}
 
     def poll(self, now: float | None = None) -> list:
         now = time.time() if now is None else now
@@ -1515,6 +1522,8 @@ def main(argv=None) -> int:
     c.add_argument("--flavor", dest="set_flavor"); c.add_argument("--channel", choices=CHANNELS)
     c.add_argument("--deps", choices=["on", "off"], help="auto-install required dependencies")
     c.add_argument("--theme", choices=THEMES, help="GUI look: warcraft (classic WoW art), or plain auto (follows the OS), light, dark")
+    c.add_argument("--downloads-dir", dest="set_downloads",
+                   help="folder the GUI watches for addon zips you download by hand ('auto' = your Downloads folder)")
 
     sub.add_parser("detect", help="find WoW AddOns folders on this machine")
     sub.add_parser("flavors", help="list CurseForge WoW game-flavor IDs")
@@ -1571,8 +1580,12 @@ def main(argv=None) -> int:
                 problem = key_problem(a.api_key) if a.api_key else None
                 if problem:  # still saved: the shape check is a guess, and a key may be valid in a format we don't know
                     print(f"Warning: {problem}", file=sys.stderr)
+            if a.set_downloads is not None:
+                a.set_downloads = "" if a.set_downloads.strip().lower() in ("", "auto") else a.set_downloads.strip()
+                if a.set_downloads and not Path(a.set_downloads).expanduser().is_dir():
+                    raise WowamError(f"Not a folder: {a.set_downloads}")
             changed = False
-            for key, val in (("api_key", a.api_key), ("addons_dir", a.set_dir),
+            for key, val in (("api_key", a.api_key), ("addons_dir", a.set_dir), ("downloads_dir", a.set_downloads),
                              ("flavor", a.set_flavor), ("channel", a.channel), ("theme", a.theme)):
                 if val is not None:
                     cfg[key] = val; changed = True

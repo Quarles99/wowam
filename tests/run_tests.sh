@@ -168,6 +168,14 @@ echo "--- theme"
 $W config --theme dark >/dev/null
 ok "config --theme persists" '$W config | grep -q "\"theme\": \"dark\""'
 ok "invalid theme rejected" '! $W config --theme neon 2>/dev/null'
+
+echo "--- downloads folder"
+DLD=$(mktemp -d)
+$W config --downloads-dir "$DLD" >/dev/null
+ok "config --downloads-dir persists" '$W config | grep "\"downloads_dir\"" | grep -q "$(basename "$DLD")"'
+ok "missing downloads folder rejected" '! $W config --downloads-dir "$DLD/nope" 2>/dev/null'
+$W config --downloads-dir auto >/dev/null
+ok "config --downloads-dir auto resets" '$W config | grep -q "\"downloads_dir\": \"\""'
 ok "OS dark-mode probe returns a bool" 'python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.system_prefers_dark())" "$ROOT" | grep -qE "^(True|False)$"'
 
 echo "--- browse"
