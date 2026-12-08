@@ -30,6 +30,7 @@ The owner is Will. He runs it on Windows and sometimes on Bazzite Linux (he dual
 - `wowam.bat` is the Windows launcher: it verifies Python really runs (the Microsoft Store `python` stub doesn't count), offers a winget install if Python is missing, opens the GUI with no arguments, and otherwise forwards arguments. Keep it CRLF (`.gitattributes` enforces it).
 - `tests/mock_cf.py` is a fake CurseForge + GitHub API. `tests/run_tests.sh` has the core checks, `tests/forever_tests.sh` the Forever checks, and `tests/test_rollback.py` (run from `run_tests.sh`) checks that a failed folder swap restores the old version.
   `tests/test_art.py` (codecs, art cache, icons, border detection, font lookup) and `tests/test_gui_art.py` (theme, list icons, frog) run from `run_tests.sh`; `tests/logo.jpg` is a baseline JPEG fixture made with Windows' encoder.
+  `tests/test_robust.py` (locked folders: remove/replace are all-or-nothing) and `tests/test_gui_robust.py` (damaged config, a failing UI callback, failed updates stay pending) run from the "robustness" section of `run_tests.sh`, which also checks that damaged files and bad input give `Error:` lines, never tracebacks.
   Run both scripts after any change: `bash tests/run_tests.sh && bash tests/forever_tests.sh`. They need bash, python3 and curl (use Git Bash or WSL on Windows).
   On Windows, `python3` is usually the Microsoft Store stub; put a shim for the real `python.exe` first on `PATH`.
   The "detects Lutris install" check looks at Linux paths and is expected to fail on Windows.
@@ -75,6 +76,9 @@ Still open:
 
 ## Conventions
 - Keep it stdlib-only and Python 3.8-compatible (`from __future__ import annotations` is used for type hints; no backslashes inside f-string expressions).
-- User-facing errors raise `WowamError`; the CLI catches them and exits with code 2.
+- User-facing errors raise `WowamError`; the CLI catches them and exits with code 2. `install` exits 1 when any addon wasn't installed.
+- Writing settings: `set_config_values(**changed)` (or the quiet `update_config_file`) with only the keys that changed. The in-memory `cfg` also holds one-run overrides (global `--addons-dir`/`--flavor`, `WOWAM_API_KEY`) that must not reach the file. The GUI's Settings and wizard still call `save_config(self.cfg)` (known gap).
+- Folder settings are stored absolute (`clean_addons_dir`, `clean_downloads_dir`).
+- GUI timers (`_drain`, `_tick`, `_poll_downloads`) reschedule themselves in `finally`/after a caught error: an exception in one callback must not stop the loop.
 - Add a mock-server test for every behavior change. Extend `tests/mock_cf.py` rather than mocking inside Python.
 - Don't hold secrets in the repo or in logs; Will's API key lives only in his config file.

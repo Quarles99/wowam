@@ -424,10 +424,14 @@ class App:
                 if kind == "log":
                     self.logbox.append(payload)
                 elif kind == "call":
-                    payload()
+                    try:
+                        payload()
+                    except Exception as e:  # one failing callback must not stop the pump: nothing would update again
+                        self.logbox.append(f"! Internal error: {e!r}")
         except queue.Empty:
             pass
-        self.root.after(100, self._drain)
+        finally:
+            self.root.after(100, self._drain)
 
     def ui(self, fn):
         self.q.put(("call", fn))
@@ -575,21 +579,32 @@ class App:
         self.root.destroy()
 
     def _tick(self):
+        try:
+            self._tick_once()
+        finally:
+            self.root.after(30_000, self._tick)
+
+    def _tick_once(self):
         if time.time() >= self.next_app_check and not self.update_info:
             self.next_app_check = time.time() + 3600  # the 24h throttle lives in wowam.check_self_update
             self.check_app_update()
         if str(self.cfg.get("theme") or "auto").lower() == "auto":
             self.apply_theme()  # follows the OS if it flips between light and dark while we're open
-        mins = int(self.cfg.get("auto_check_minutes") or 0)
+        mins = self._auto_minutes()
         if mins > 0 and self.mgr and not self.busy and time.time() >= self.next_check:
             if self.cfg.get("auto_update"):
                 self.update_all(auto=True)
             else:
                 self.check()
-        self.root.after(30_000, self._tick)
+
+    def _auto_minutes(self) -> int:
+        try:
+            return int(self.cfg.get("auto_check_minutes") or 0)
+        except (TypeError, ValueError):  # a hand-edited config
+            return 0
 
     def _schedule_next(self):
-        mins = int(self.cfg.get("auto_check_minutes") or 0)
+        mins = self._auto_minutes()
         self.next_check = time.time() + mins * 60 if mins > 0 else float("inf")
 
     # ------------------------------------------------------------ list
@@ -702,20 +717,26 @@ class App:
     def update_all(self, auto=False):
         self._schedule_next()
         self.run_bg("Updating" + (" (auto)" if auto else ""), lambda: self.mgr.update(),
-                    lambda _: self._after_update(None, auto))
+                    lambda r: self._after_update(None, auto, r))
 
     def update_selected(self):
         ids = self.selected()
         if not ids:
             return messagebox.showinfo("Update", "Select one or more addons first.")
         self.run_bg("Updating selected", lambda: self.mgr.update(ids),
-                    lambda _: self._after_update(ids))
+                    lambda r: self._after_update(ids, result=r))
 
-    def _after_update(self, ids=None, auto=False):
-        """Automatic updates are done; hand-download ones are still pending, so keep them and show them."""
+    def _after_update(self, ids=None, auto=False, result=None):
+        """Automatic updates are done; hand-download ones are still pending, so keep them and show them.
+        So are the ones that failed (result = Manager.update's (ok, failed))."""
+        failed = result[1] if result else []
         for i in list(self.pending):
-            if (ids is None or i in ids) and not self.pending[i].get("blocked"):
+            name = self.pending[i]["entry"].get("name", "")
+            if (ids is None or i in ids) and not self.pending[i].get("blocked") and \
+                    not any(f.startswith(name + ": ") for f in failed):
                 del self.pending[i]
+        if failed:
+            self.status.set(f"{len(failed)} update(s) failed; see the log.")
         if not auto and any(p.get("blocked") for p in self.pending.values()):
             self.open_manual()
 
@@ -725,7 +746,11 @@ class App:
             return
         names = ", ".join(self.mgr.installed[i]["name"] for i in ids)
         if messagebox.askyesno("Remove", f"Uninstall {names}?\nTheir folders will be deleted."):
-            self.run_bg("Removing", lambda: [self.mgr.remove(i) for i in ids])
+            def done(_):
+                for i in ids:
+                    self.pending.pop(i, None)
+                self.manual_refresh()
+            self.run_bg("Removing", lambda: [self.mgr.remove(i) for i in ids], done)
 
     def toggle_pin(self):
         for i in self.selected():
@@ -847,6 +872,7 @@ class App:
 
     def _install_refs(self, refs):
         """Worker-thread install; a blocked addon opens its CurseForge page for a manual download."""
+        failed = []
         for r in refs:
             try:
                 if "github.com/" in r:
@@ -863,6 +889,13 @@ class App:
                     if e.mod:
                         self.ui(lambda m=e.mod, f=e.file: self.watch_download(
                             str(m["id"]), m.get("name", ""), [(f or {}).get("fileName")]))
+            except wowam.WowamError as e:  # the others still get their turn
+                if len(refs) == 1:
+                    raise
+                failed.append(r)
+                self.log(f"! {r}: {e}")
+        if failed:
+            raise wowam.WowamError(f"{len(failed)} of {len(refs)} could not be installed; see the log.")
 
     def open_details_selected(self):
         ids = self.selected()
@@ -902,6 +935,17 @@ class App:
         return True
 
     def _poll_downloads(self):
+        try:
+            self._poll_downloads_once()
+        except Exception as e:
+            self.log(f"! Internal error while watching for downloads: {e!r}")
+        w = self.dl_watch
+        if (w and w.active) or self.dl_queue:
+            self.root.after(1500, self._poll_downloads)
+        else:
+            self._dl_polling = False
+
+    def _poll_downloads_once(self):
         w = self.dl_watch
         for path, key in (w.poll() if w else []):
             if key:
@@ -913,10 +957,6 @@ class App:
         if self.dl_queue and not self.busy:
             paths, self.dl_queue = self.dl_queue, []
             self._install_zips(paths)
-        if (w and w.active) or self.dl_queue:
-            self.root.after(1500, self._poll_downloads)
-        else:
-            self._dl_polling = False
 
     # ------------------------------------------------------------ install dialog
     def open_install(self):
@@ -1018,6 +1058,8 @@ class App:
             refs = list(tree.selection()) or ([term.get().strip()] if term.get().strip() else [])
             if not refs:
                 return
+            if self.busy:  # run_bg would drop it without a word
+                return info.set("wowam is busy with another task; try again when it has finished.")
             win.destroy()
             self.run_bg("Installing", lambda: self._install_refs(refs))
 
@@ -1095,8 +1137,9 @@ class App:
             "install_dependencies": tk.BooleanVar(value=bool(self.cfg.get("install_dependencies", True))),
             "check_for_updates": tk.BooleanVar(value=bool(self.cfg.get("check_for_updates", True))),
             # shown as the folder in use; saved as "" (follow the system) unless the user picked another one
-            "downloads_dir": tk.StringVar(value=str(wowam.downloads_dir(self.cfg) or "")),
+            "downloads_dir": tk.StringVar(value=str(self.cfg.get("downloads_dir") or wowam.downloads_dir(self.cfg) or "")),
         }
+        shown_downloads = v["downloads_dir"].get()
         auto_downloads = wowam.downloads_dir()
         r = 0
 
@@ -1189,10 +1232,16 @@ class App:
 
         def save():
             dl = v["downloads_dir"].get().strip()
-            if dl and not Path(dl).expanduser().is_dir():
-                return messagebox.showerror("Settings", f"The Downloads folder doesn't exist:\n{dl}", parent=win)
-            if dl and auto_downloads and Path(dl).expanduser() == auto_downloads:
-                v["downloads_dir"].set("")  # the system's own folder: keep following it
+            if dl != shown_downloads:  # untouched: keep what is saved, even a folder that is missing right now
+                try:
+                    dl = wowam.clean_downloads_dir(dl)
+                except wowam.WowamError:
+                    return messagebox.showerror("Settings", f"The Downloads folder doesn't exist:\n{dl}", parent=win)
+                if dl and auto_downloads and Path(dl) == auto_downloads:
+                    dl = ""  # the system's own folder: keep following it
+                v["downloads_dir"].set(dl)
+            else:
+                v["downloads_dir"].set(self.cfg.get("downloads_dir") or "")
             for k, var in v.items():
                 val = var.get()
                 if k == "auto_check_minutes":
@@ -1200,7 +1249,11 @@ class App:
                         val = max(0, int(val))
                     except ValueError:
                         val = 60
-                self.cfg[k] = (wowam.clean_api_key(val) if k == "api_key" else val.strip()) if isinstance(val, str) else val
+                if isinstance(val, str):
+                    val = wowam.clean_api_key(val) if k == "api_key" else val.strip()
+                    if k == "addons_dir" and val:  # absolute: the scheduled job starts in another folder
+                        val = os.path.abspath(os.path.expanduser(val))
+                self.cfg[k] = val
             wowam.save_config(self.cfg)
             win.destroy()
             if self.dl_watch and self.dl_watch.active:  # downloads being waited for: look in the new folder
@@ -1558,8 +1611,10 @@ class DetailsWindow:
                 self.file_info.set(f"Waiting for {self.file.get('fileName') or 'the zip'} in "
                                    f"{app.dl_watch.folder}… (or use “Install from file…”)")
             return
+        if app.busy:
+            return self.file_info.set("wowam is busy with another task; try again when it has finished.")
         if key in app.mgr.installed:
-            app.run_bg("Updating", lambda: app.mgr.update([key]), lambda _: app._after_update([key]))
+            app.run_bg("Updating", lambda: app.mgr.update([key]), lambda r: app._after_update([key], result=r))
         else:
             app.run_bg("Installing", lambda: app._install_refs([key]))
         self.action.state(["disabled"])
@@ -1769,7 +1824,7 @@ class SetupWizard:
         self.key = tk.StringVar(value=app.cfg.get("api_key", ""))
         self.dir = tk.StringVar(value=app.cfg.get("addons_dir", ""))
         self.adopt = tk.BooleanVar(value=True)
-        self.autocheck = tk.BooleanVar(value=int(app.cfg.get("auto_check_minutes") or 0) > 0)
+        self.autocheck = tk.BooleanVar(value=app._auto_minutes() > 0)
         self.autoinstall = tk.BooleanVar(value=bool(app.cfg.get("auto_update")))
         self.shortcut = tk.BooleanVar(value=True)
         self.msg = tk.StringVar()
@@ -1963,6 +2018,20 @@ def run_gui() -> int:
         ttk.Style().theme_use("clam")
     except tk.TclError:
         pass
+    try:
+        wowam.load_config()
+    except wowam.WowamError as e:  # the packaged exe has no console to show this on
+        aside = wowam.CONFIG_PATH.with_name("config.corrupt.json")
+        if not messagebox.askyesno("wowam", f"{e}\n\nStart with fresh settings? The damaged file is kept as "
+                                            f"{aside.name}, and your installed addons are not touched."):
+            root.destroy()
+            return 2
+        try:
+            os.replace(wowam.CONFIG_PATH, aside)
+        except OSError as e2:
+            messagebox.showerror("wowam", f"Couldn't move the damaged file aside: {e2}")
+            root.destroy()
+            return 2
     App(root)
     root.mainloop()
     return 0

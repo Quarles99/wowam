@@ -111,7 +111,10 @@ class H(BaseHTTPRequestHandler):
         if not self.authed(): return
         p, _, qs = self.path.partition("?")
         m = re.fullmatch(r"/repos/(acme/\w+)/releases/latest", p, re.I)  # GitHub ignores case in repo names
-        if m: return self.send(gh_release(m[1].lower()))
+        if m:
+            if m[1].lower() not in GH:  # a deleted or renamed repo
+                return self.send({"message": "Not Found"}, 404)
+            return self.send(gh_release(m[1].lower()))
         m = re.fullmatch(r"/gh/(\w+)/([^/]+)/(wowam\.exe(?:\.sha256)?)", p)
         if m:
             repo = "acme/" + m[1]

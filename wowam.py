@@ -19,6 +19,7 @@ import argparse
 import errno
 import glob
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -79,6 +81,9 @@ class ManualDownload(WowamError):
 
 
 GITHUB_API = os.environ.get("WOWAM_GITHUB_API", "https://api.github.com").rstrip("/")
+# What a request can raise besides an HTTP status: URLError and socket timeouts are OSErrors; a connection
+# dropped mid-reply is an http.client exception.
+_NET_ERRORS = (OSError, http.client.HTTPException)
 
 
 def _github_latest(repo: str) -> dict:
@@ -96,8 +101,10 @@ def _github_latest(repo: str) -> dict:
         if e.code in (403, 429):
             raise WowamError("GitHub rate limit hit; try again later or set GITHUB_TOKEN.")
         raise WowamError(f"GitHub API error {e.code} for {repo}")
-    except urllib.error.URLError as e:
-        raise WowamError(f"Network error talking to GitHub: {e.reason}")
+    except _NET_ERRORS as e:  # no connection, a dropped one, a timeout
+        raise WowamError(f"Network error talking to GitHub: {getattr(e, 'reason', None) or e}")
+    except ValueError:  # not JSON: a sign-in page or proxy answered instead
+        raise WowamError("GitHub sent a reply that isn't its API's (is a sign-in page or proxy in the way?).")
 
 
 def _move_dir(src: Path, dst: Path) -> None:
@@ -181,9 +188,12 @@ def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if CONFIG_PATH.exists():
         try:
-            cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig")))  # -sig: tolerate editors' BOM
-        except json.JSONDecodeError as e:
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))  # -sig: tolerate editors' BOM
+        except (ValueError, OSError) as e:  # bad JSON, bad UTF-8, unreadable
             raise WowamError(f"Config file is corrupt ({CONFIG_PATH}): {e}")
+        if not isinstance(raw, dict):
+            raise WowamError(f"Config file is corrupt ({CONFIG_PATH}): it should hold one {{...}} object.")
+        cfg.update(raw)
     if os.environ.get("WOWAM_API_KEY"):
         cfg["api_key"] = os.environ["WOWAM_API_KEY"]
     return cfg
@@ -323,7 +333,12 @@ class CurseForge:
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
                     raw = r.read()
-                    return json.loads(raw) if raw else {}
+                reply = json.loads(raw) if raw else {}
+                if not isinstance(reply, dict):
+                    raise ValueError("not an object")
+                return reply
+            except ValueError:  # not JSON: a sign-in page or proxy answered instead of CurseForge
+                raise WowamError("CurseForge sent a reply that isn't its API's (is a sign-in page or proxy in the way?).")
             except urllib.error.HTTPError as e:
                 if e.code == 403:
                     hint = key_problem(self.api_key) or "A brand-new key can take a while to be approved."
@@ -335,11 +350,11 @@ class CurseForge:
                     time.sleep(2 ** attempt * 2)
                     continue
                 raise WowamError(f"CurseForge API error {e.code} on {path}")
-            except urllib.error.URLError as e:
+            except _NET_ERRORS as e:  # no connection, a dropped one, a timeout
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)
                     continue
-                raise WowamError(f"Network error talking to CurseForge: {e.reason}")
+                raise WowamError(f"Network error talking to CurseForge: {getattr(e, 'reason', None) or e}")
         raise WowamError("Unreachable")
 
     # -- endpoints
@@ -457,7 +472,7 @@ class CurseForge:
             try:
                 with urllib.request.urlopen(req, timeout=120) as r:
                     return r.read()
-            except (urllib.error.URLError, TimeoutError) as e:
+            except _NET_ERRORS as e:
                 if attempt == 2:
                     raise WowamError(f"Download failed: {e}")
                 time.sleep(2 ** attempt)
@@ -666,6 +681,18 @@ def downloads_dir(cfg: dict | None = None) -> Path | None:
     return None
 
 
+def clean_downloads_dir(value: str) -> str:
+    """A `downloads_dir` setting as it should be stored: "" (follow the system) for nothing or "auto", else the
+    folder's absolute path, so a relative one doesn't depend on where wowam is started from next time."""
+    value = (value or "").strip()
+    if value.lower() in ("", "auto"):
+        return ""
+    path = Path(os.path.abspath(os.path.expanduser(value)))
+    if not path.is_dir():
+        raise WowamError(f"Not a folder: {value}")
+    return str(path)
+
+
 def _zip_key(name: str) -> str:
     """Compare zip names the way browsers rename repeat downloads ("x(1).zip", "x (1).zip")."""
     return re.sub(r"\s*\(\d+\)(?=\.zip$)", "", (name or "").lower())
@@ -770,10 +797,17 @@ class Manager:
     def _load_state(self) -> dict:
         if self.state_path.exists():
             try:
-                return json.loads(self.state_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                self.state_path.rename(self.state_path.with_suffix(".corrupt.json"))
-                self.log("! State file was corrupt; moved aside and starting fresh (run `wowam scan`).")
+                state = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
+                if isinstance(state, dict) and isinstance(state.get("addons"), dict) and \
+                        all(isinstance(e, dict) for e in state["addons"].values()):
+                    return state
+            except ValueError:  # bad JSON or bad UTF-8
+                pass
+            except OSError as e:
+                raise WowamError(f"Can't read {self.state_path}: {e}")
+            # os.replace: on Windows a plain rename fails when an earlier .corrupt.json is still there
+            os.replace(self.state_path, self.state_path.with_suffix(".corrupt.json"))
+            self.log("! State file was corrupt; moved aside and starting fresh (run `wowam scan`).")
         return {"version": 1, "addons": {}}
 
     def save_state(self):
@@ -900,6 +934,10 @@ class Manager:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with zf.open(info) as src, open(target, "wb") as dst:
                         shutil.copyfileobj(src, dst)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError) as e:
+            # a damaged or cut-off download, a password-protected zip, a compression method Python lacks
+            shutil.rmtree(staging, ignore_errors=True)
+            raise WowamError(f"{mod_name}: the zip can't be unpacked ({e}); download it again.")
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -953,7 +991,10 @@ class Manager:
         mod_id = str(mod["id"])
         old = self.installed.get(mod_id, {}).get("folders", [])
 
-        # Folders another tracked addon owned now belong to this one.
+        self._swap_in(mod_id, staging, new_folders, old)
+
+        # Folders another tracked addon owned now belong to this one. (After the swap: a failed swap puts
+        # everything back, and must leave the other addon's entry as it was too.)
         for other_id, other in list(self.installed.items()):
             if other_id != mod_id:
                 overlap = set(other.get("folders", [])) & set(new_folders)
@@ -963,7 +1004,6 @@ class Manager:
                     if not other["folders"]:  # nothing left: it's been replaced (e.g. GitHub -> hand-installed)
                         del self.installed[other_id]
                         self.log(f"  ! {other['name']} no longer owns any folders; stopped tracking it.")
-        self._swap_in(mod_id, staging, new_folders, old)
 
         prev = self.installed.get(mod_id, {})
         file = file or {}
@@ -1081,7 +1121,10 @@ class Manager:
         rel = _github_latest(repo)
         zips = [a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")]
         if asset_pattern:
-            zips = [a for a in zips if re.search(asset_pattern, a["name"], re.I)]
+            try:
+                zips = [a for a in zips if re.search(asset_pattern, a["name"], re.I)]
+            except re.error as e:
+                raise WowamError(f"--asset '{asset_pattern}' is not a valid regular expression: {e}")
         if not zips:
             raise WowamError(f"{repo} {rel.get('tag_name')}: the release has no matching .zip asset "
                              f"(the author may not publish addon zips on GitHub).")
@@ -1150,7 +1193,11 @@ class Manager:
         for key, entry in list(self.installed.items()):
             if entry.get("source") != "github" or entry.get("pinned"):
                 continue
-            tag = _github_latest(entry["repo"]).get("tag_name")
+            try:
+                tag = _github_latest(entry["repo"]).get("tag_name")
+            except WowamError as e:  # a deleted repo or GitHub's rate limit mustn't hide every other update
+                self.log(f"  ! {entry.get('name', key)}: couldn't check GitHub ({e})")
+                continue
             if tag and tag != entry.get("tag"):
                 out.append({"id": key, "entry": entry, "mod": None, "latest_file_id": None, "blocked": False,
                             "latest_version": tag})
@@ -1204,8 +1251,22 @@ class Manager:
 
     def remove(self, ref: str):
         mid, entry = self.find_entry(ref)
-        for f in entry.get("folders", []):
-            shutil.rmtree(self.addons / f, ignore_errors=True)
+        # Move the folders out with atomic renames first, as an install does: deleting in place stops half-way
+        # when WoW has a file open, leaving a broken addon that is no longer tracked.
+        trash = Path(tempfile.mkdtemp(prefix=".wowam-rm-", dir=self.interface))
+        moved = []
+        try:
+            for f in entry.get("folders", []):
+                if (self.addons / f).is_dir():
+                    _move_dir(self.addons / f, trash / f)
+                    moved.append(f)
+        except OSError as e:
+            for f in moved:
+                _move_dir(trash / f, self.addons / f)
+            shutil.rmtree(trash, ignore_errors=True)
+            raise WowamError(f"Couldn't remove {entry['name']} ({e}); nothing was changed. "
+                             f"Close WoW (or whatever has the addon's files open) and try again.")
+        shutil.rmtree(trash, ignore_errors=True)
         del self.installed[mid]
         self.save_state()
         self.log(f"Removed {entry['name']} ({', '.join(entry.get('folders', []))})")
@@ -1274,7 +1335,7 @@ def create_shortcut(dest_dir: Path | None = None) -> Path:
         q = lambda s: str(s).replace("'", "''")
         if dest_dir is None:
             out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                  "[Environment]::GetFolderPath('Desktop')"], capture_output=True, text=True)
+                                  "[Environment]::GetFolderPath('Desktop')"], capture_output=True, text=True, **_HIDDEN)
             dest_dir = Path(out.stdout.strip() or Path.home() / "Desktop")
         link = Path(dest_dir) / "WoW Addon Manager.lnk"
         args = " ".join(f'"{r}"' for r in rest + ["gui"])
@@ -1282,7 +1343,7 @@ def create_shortcut(dest_dir: Path | None = None) -> Path:
               f"$s.TargetPath='{q(exe)}';$s.Arguments='{q(args)}';"
               f"$s.WorkingDirectory='{q(Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent)}';"
               f"$s.Description='World of Warcraft addon manager';$s.Save()")
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, **_HIDDEN)
         if r.returncode != 0 or not link.exists():
             raise WowamError(f"Couldn't create the shortcut: {r.stderr.strip() or 'unknown error'}")
         return link
@@ -1328,17 +1389,33 @@ def newer_release() -> dict | None:
 def update_config_file(**values) -> None:
     """Change just these keys in config.json. (save_config(cfg) would also persist overrides such as an
     API key that came from the environment.)"""
+    try:
+        set_config_values(**values)
+    except (WowamError, OSError):
+        pass
+
+
+def set_config_values(**values) -> None:
+    """update_config_file that reports problems: what the `config` command and Settings-like changes use."""
     raw = {}
     if CONFIG_PATH.exists():
         try:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
-            return
+        except (ValueError, OSError) as e:
+            raise WowamError(f"Config file is corrupt ({CONFIG_PATH}): {e}")
+        if not isinstance(raw, dict):
+            raise WowamError(f"Config file is corrupt ({CONFIG_PATH}): it should hold one {{...}} object.")
     raw.update(values)
-    try:
-        save_config(raw)
-    except OSError:
-        pass
+    save_config(raw)
+
+
+def clean_addons_dir(value: str) -> str:
+    """An AddOns folder as it should be stored: absolute, so the scheduled job and the GUI find it whatever
+    folder they start in."""
+    path = Path(os.path.abspath(os.path.expanduser((value or "").strip())))
+    if not (value or "").strip() or not path.is_dir():
+        raise WowamError(f"AddOns folder does not exist: {value}")
+    return str(path)
 
 
 def check_self_update(cfg: dict, force: bool = False) -> dict | None:
@@ -1364,7 +1441,7 @@ def _http_get(url: str, limit: int) -> bytes:
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             data = r.read(limit + 1)
-    except (urllib.error.URLError, TimeoutError) as e:
+    except _NET_ERRORS as e:
         raise WowamError(f"Download failed: {e}")
     if len(data) > limit:
         raise WowamError("Download is larger than expected; refusing it.")
@@ -1435,13 +1512,24 @@ def relaunch(args=("gui",)) -> None:
     subprocess.Popen(_self_cmd() + list(args), env=env, creationflags=flags, close_fds=True)
 
 
+# The packaged exe has no console, so a console program it starts (schtasks, powershell) would flash a window.
+_HIDDEN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+
+
 def schedule(every_minutes: int) -> str:
     cmd = _self_cmd() + ["update", "--quiet"]
     if os.name == "nt":
         exe = cmd[0].replace("python.exe", "pythonw.exe")  # no console window popping up
         tr = " ".join(f'"{c}"' for c in [exe] + cmd[1:-2]) + " update --quiet"
-        subprocess.run(["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", str(every_minutes),
-                        "/TN", "wowam-update", "/TR", tr], check=True)
+        if not 1 <= every_minutes <= 1439:
+            raise WowamError("Windows can repeat a task every 1 to 1439 minutes.")
+        try:
+            r = subprocess.run(["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", str(every_minutes),
+                                "/TN", "wowam-update", "/TR", tr], capture_output=True, text=True, **_HIDDEN)
+        except OSError as e:
+            raise WowamError(f"Couldn't run schtasks: {e}")
+        if r.returncode != 0:
+            raise WowamError(f"Windows refused to create the task: {(r.stderr or r.stdout).strip() or 'unknown error'}")
         return f"Windows Task Scheduler task 'wowam-update' runs every {every_minutes} min."
     if sys.platform.startswith("linux") and shutil.which("systemctl"):
         unit_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
@@ -1455,8 +1543,10 @@ def schedule(every_minutes: int) -> str:
             "[Unit]\nDescription=Periodic WoW addon updates\n\n"
             f"[Timer]\nOnBootSec=3min\nOnUnitActiveSec={every_minutes}min\nPersistent=true\n\n"
             "[Install]\nWantedBy=timers.target\n")
-        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "--now", "wowam-update.timer"], check=True)
+        for args in (["daemon-reload"], ["enable", "--now", "wowam-update.timer"]):
+            r = subprocess.run(["systemctl", "--user"] + args, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise WowamError(f"systemctl --user {' '.join(args)} failed: {r.stderr.strip() or 'unknown error'}")
         return (f"systemd user timer 'wowam-update.timer' runs every {every_minutes} min. "
                 f"Logs: journalctl --user -u wowam-update")
     return ("Automatic scheduling isn't supported on this OS. Add this to cron/launchd instead:\n  "
@@ -1465,8 +1555,9 @@ def schedule(every_minutes: int) -> str:
 
 def unschedule() -> str:
     if os.name == "nt":
-        subprocess.run(["schtasks", "/Delete", "/F", "/TN", "wowam-update"], check=False)
-        return "Removed scheduled task."
+        r = subprocess.run(["schtasks", "/Delete", "/F", "/TN", "wowam-update"], capture_output=True, text=True,
+                           **_HIDDEN)
+        return "Removed scheduled task." if r.returncode == 0 else "There was no scheduled task to remove."
     if shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "disable", "--now", "wowam-update.timer"], check=False)
         unit_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
@@ -1563,13 +1654,18 @@ def main(argv=None) -> int:
     if FROZEN and not (argv if argv is not None else sys.argv[1:]):
         argv = ["gui"]  # double-clicking the packaged .exe opens the GUI
     a = ap.parse_args(argv)
-    cfg = load_config()
-    if a.addons_dir:
-        cfg["addons_dir"] = a.addons_dir
-    if a.flavor:
-        cfg["flavor"] = a.flavor
+    if a.cmd == "gui":  # it reads the config itself, and can offer a way out when the file is damaged
+        from wowam_gui import run_gui
+        return run_gui()
 
     try:
+        cfg = load_config()
+        if a.addons_dir:
+            cfg["addons_dir"] = a.addons_dir
+        if a.flavor:
+            cfg["flavor"] = a.flavor
+        if getattr(a, "every", 1) < 1:
+            raise WowamError("--every must be at least 1 (minute).")
         if a.cmd == "config":
             if a.api_key_prompt:
                 import getpass
@@ -1581,18 +1677,19 @@ def main(argv=None) -> int:
                 if problem:  # still saved: the shape check is a guess, and a key may be valid in a format we don't know
                     print(f"Warning: {problem}", file=sys.stderr)
             if a.set_downloads is not None:
-                a.set_downloads = "" if a.set_downloads.strip().lower() in ("", "auto") else a.set_downloads.strip()
-                if a.set_downloads and not Path(a.set_downloads).expanduser().is_dir():
-                    raise WowamError(f"Not a folder: {a.set_downloads}")
-            changed = False
-            for key, val in (("api_key", a.api_key), ("addons_dir", a.set_dir), ("downloads_dir", a.set_downloads),
-                             ("flavor", a.set_flavor), ("channel", a.channel), ("theme", a.theme)):
-                if val is not None:
-                    cfg[key] = val; changed = True
+                a.set_downloads = clean_downloads_dir(a.set_downloads)
+            if a.set_dir is not None:
+                a.set_dir = clean_addons_dir(a.set_dir)
+            changed = {key: val for key, val in (
+                ("api_key", a.api_key), ("addons_dir", a.set_dir), ("downloads_dir", a.set_downloads),
+                ("flavor", a.set_flavor), ("channel", a.channel), ("theme", a.theme)) if val is not None}
             if a.deps:
-                cfg["install_dependencies"] = a.deps == "on"; changed = True
+                changed["install_dependencies"] = a.deps == "on"
             if changed:
-                save_config(cfg)
+                # only what was asked for: cfg also holds this run's overrides (the global --addons-dir and
+                # --flavor, a key from WOWAM_API_KEY), which must not end up in the file
+                set_config_values(**changed)
+                cfg.update(changed)
             shown = dict(cfg)
             if shown.get("api_key"):
                 shown["api_key"] = shown["api_key"][:6] + "…" + f" ({len(shown['api_key'])} chars)"
@@ -1611,7 +1708,7 @@ def main(argv=None) -> int:
                 for pref in ("_forever_", "_retail_"):
                     pick = [d for d in dirs if pref in d.parts]
                     if len(pick) == 1:
-                        cfg["addons_dir"] = str(pick[0]); save_config(cfg)
+                        cfg["addons_dir"] = str(pick[0]); set_config_values(addons_dir=str(pick[0]))
                         print(f"\nSaved as your AddOns folder: {pick[0]}")
                         break
                 else:
@@ -1619,9 +1716,6 @@ def main(argv=None) -> int:
             return 0
         if a.cmd == "unschedule":
             print(unschedule()); return 0
-        if a.cmd == "gui":
-            from wowam_gui import run_gui
-            return run_gui()
         if a.cmd == "shortcut":
             print(f"Created {create_shortcut()}"); return 0
         if a.cmd == "self-update":
@@ -1673,6 +1767,7 @@ def main(argv=None) -> int:
         m = Manager(cfg, log=log)
 
         if a.cmd == "install":
+            not_installed = 0
             for ref in a.refs:
                 try:
                     if a.github or "github.com/" in ref:
@@ -1680,7 +1775,9 @@ def main(argv=None) -> int:
                     else:
                         m.install(ref, channel=a.channel)
                 except WowamError as e:
+                    not_installed += 1
                     print(f"! {e}", file=sys.stderr)
+            return 1 if not_installed else 0  # scripts can tell that something wasn't installed
         elif a.cmd == "install-file":
             for path in a.files:
                 m.install_local(path, mod_ref=a.mod, delete_zip=a.delete_zip)

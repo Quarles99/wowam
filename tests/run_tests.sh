@@ -212,6 +212,67 @@ ok "self-update --check says up to date" 'grep -q "latest version" /tmp/su3.txt'
 WOWAM_UPDATE_REPO=acme/selfupd $W self-update | tee /tmp/su4.txt
 ok "source install is pointed at the download page" 'grep -q "running from source" /tmp/su4.txt'
 
+echo "--- robustness (damaged files, dead repos, bad input: errors, never tracebacks)"
+CF="$WOWAM_CONFIG_DIR/config.json"
+R=$(mktemp -d); RA="$R/World of Warcraft/_retail_/Interface/AddOns"; mkdir -p "$RA"
+wr(){ python3 "$ROOT/wowam.py" --addons-dir "$RA" "$@"; }
+wr config --theme dark >/dev/null
+ok "a one-run --addons-dir is not written to the config" '! grep -q "$(basename "$R")" "$CF"'
+ok "a key from WOWAM_API_KEY is not written to the config" '! grep -q TESTKEY "$CF"'
+(cd "$R" && $W config --addons-dir "World of Warcraft/_retail_/Interface/AddOns" --downloads-dir . >/dev/null)
+ok "relative folders are stored as absolute paths" 'python3 -c "
+import json, os, sys
+c = json.load(open(sys.argv[1], encoding=\"utf-8\"))
+sys.exit(0 if os.path.isabs(c[\"addons_dir\"]) and os.path.isabs(c[\"downloads_dir\"]) else 1)" "$CF"'
+ok "a missing AddOns folder is rejected" '! $W config --addons-dir "$R/nope" 2>/dev/null'
+$W config --addons-dir "$A" --downloads-dir auto >/dev/null
+wr install doesnotexist >/dev/null 2>&1; ok "install exits non-zero when nothing was installed" '[ $? -ne 0 ]'
+wr install details >/dev/null 2>&1;      ok "install exits zero on success" '[ $? -eq 0 ]'
+python3 - "$R/corrupt.zip" <<'PY'
+import io, sys, zipfile
+b = io.BytesIO()
+with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("Trunc/Trunc.toc", "## Title: Trunc\n## X-Curse-Project-ID: 200\n")
+    z.writestr("Trunc/core.lua", "y" * 50000)
+data = bytearray(b.getvalue())
+i = data.find(b"core.lua") + 40
+data[i:i + 20] = b"\xff" * 20   # damage the compressed data, as a cut-off download would
+open(sys.argv[1], "wb").write(bytes(data))
+PY
+wr install-file "$R/corrupt.zip" > /tmp/rb1.txt 2>&1; rb=$?; cat /tmp/rb1.txt
+ok "a damaged zip is an error, not a crash" '[ $rb -eq 2 ] && grep -q "can.t be unpacked" /tmp/rb1.txt && ! grep -q Traceback /tmp/rb1.txt'
+ok "a damaged zip leaves no staging folder" '[ -z "$(ls -A "$RA/.." | grep "^.wowam-")" ]'
+wr install --github acme/ghaddon >/dev/null
+curl -s -XPOST localhost:8765/admin/publish -d '{"mod":100,"file":1002}' >/dev/null
+python3 - "$RA/../wowam-state.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+s["addons"]["gh:acme/gone"] = dict(s["addons"]["gh:acme/ghaddon"], repo="acme/gone", name="Gone", folders=["Gone"])
+s["addons"]["100"]["file_id"] = 1001   # so there is a CurseForge update to find
+json.dump(s, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+wr check > /tmp/rb2.txt 2>&1; rb=$?; cat /tmp/rb2.txt
+ok "a deleted GitHub repo doesn't hide the other updates" '[ $rb -eq 0 ] && grep -q "Details" /tmp/rb2.txt && grep -q "couldn.t check GitHub" /tmp/rb2.txt'
+wr install --github acme/multizip --asset "(" > /tmp/rb3.txt 2>&1
+ok "a bad --asset pattern is explained" 'grep -q "not a valid regular expression" /tmp/rb3.txt && ! grep -q Traceback /tmp/rb3.txt'
+WOWAM_API_BASE=http://127.0.0.1:8765/art wr flavors > /tmp/rb4.txt 2>&1; rb=$?
+ok "a reply that isn't the API's is an error, not a crash" '[ $rb -eq 2 ] && ! grep -q Traceback /tmp/rb4.txt'
+ok "watch refuses an interval below a minute" '! wr watch --every 0 2>/dev/null'
+echo '{"version": 1}' > "$RA/../wowam-state.json"
+wr list > /tmp/rb5.txt 2>&1; ok "a state file without addons starts fresh" 'grep -q "moved aside" /tmp/rb5.txt && ! grep -q Traceback /tmp/rb5.txt'
+echo '{broken' > "$RA/../wowam-state.json"
+wr list > /tmp/rb6.txt 2>&1; ok "a second corrupt state file is moved aside too" 'grep -q "moved aside" /tmp/rb6.txt && ! grep -q Traceback /tmp/rb6.txt'
+cp "$CF" "$R/config.bak"; echo '{broken' > "$CF"
+$W list > /tmp/rb7.txt 2>&1; rb=$?
+ok "a corrupt config is an error, not a crash" '[ $rb -eq 2 ] && grep -q "Config file is corrupt" /tmp/rb7.txt && ! grep -q Traceback /tmp/rb7.txt'
+echo '[1, 2]' > "$CF"; $W list > /tmp/rb8.txt 2>&1
+ok "a config that isn't an object is an error too" 'grep -q "Config file is corrupt" /tmp/rb8.txt && ! grep -q Traceback /tmp/rb8.txt'
+python3 test_gui_robust.py | tee /tmp/rb9.txt
+ok "GUI: damaged config offers a fresh start; a failing callback doesn't freeze it" 'grep -qE "^(ok|skip)" /tmp/rb9.txt'
+cp "$R/config.bak" "$CF"
+python3 test_robust.py | tee /tmp/rb10.txt
+ok "remove and replace are all-or-nothing when a folder is locked" 'grep -q "^ok" /tmp/rb10.txt'
+
 echo "--- remove"; $W remove libdep
 ok "remove deletes folders"             '[ ! -d "$A/LibDep" ]'
 echo "--- bad key"; WOWAM_API_KEY=nope $W check 2>&1 | tee /tmp/bk.txt
