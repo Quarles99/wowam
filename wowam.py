@@ -16,7 +16,9 @@ Quick start:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import functools
 import glob
 import hashlib
 import http.client
@@ -49,7 +51,11 @@ FLAVOR_ALIASES = {"retail": 517, "mainline": 517, "classic": 67408, "classic_era
 # Install-folder name -> flavor name, used to infer the flavor from the AddOns path.
 # Flavors not in FLAVOR_ALIASES (e.g. "forever") are looked up live via the API.
 FOLDER_FLAVORS = {"_retail_": "retail", "_forever_": "forever", "_forever_beta_": "forever beta",
-                  "_classic_era_": "classic", "_ptr_": "retail", "_beta_": "retail"}
+                  "_classic_era_": "classic", "_classic_era_ptr_": "classic", "_ptr_": "retail", "_xptr_": "retail",
+                  "_beta_": "retail"}
+# wowam flavor name -> the flavor name the BigWigs packager writes into a GitHub release's release.json
+PACKAGER_FLAVORS = {"retail": "mainline", "mainline": "mainline", "classic": "classic", "classic_era": "classic",
+                    "era": "classic"}
 
 
 def flavor_from_path(addons_dir) -> str | None:
@@ -248,12 +254,35 @@ def key_problem(key: str) -> str | None:
     return None
 
 
+def _registry_wow_roots() -> list[str]:
+    """World of Warcraft folders the Windows registry knows about (InstallPath points at a _flavor_ folder)."""
+    roots = []
+    try:
+        import winreg
+    except ImportError:
+        return roots
+    for key in (r"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
+                r"SOFTWARE\Blizzard Entertainment\World of Warcraft"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+                p = Path(str(winreg.QueryValueEx(k, "InstallPath")[0]))
+        except OSError:
+            continue
+        root = str(p.parent if re.fullmatch(r"_\w+_", p.name) else p)
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
 def detect_addons_dirs() -> list[Path]:
     """Look in the usual places for WoW AddOns folders (Windows, Wine/Proton prefixes, macOS)."""
     home = Path.home()
     roots = []
     if os.name == "nt":
-        for drive in "CDEFG":
+        roots += [glob.escape(r) for r in _registry_wow_roots()]  # wherever Battle.net put it
+        for drive in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            if not os.path.isdir(f"{drive}:/"):
+                continue
             roots += [f"{drive}:/Program Files (x86)/World of Warcraft",
                       f"{drive}:/Program Files/World of Warcraft",
                       f"{drive}:/World of Warcraft",
@@ -311,6 +340,8 @@ def read_toc(folder: Path) -> dict:
 # --------------------------------------------------------------------------- API client
 
 class CurseForge:
+    MAX_DOWNLOAD = 1 << 30  # 1 GiB: the largest addons are a few hundred MB
+
     def __init__(self, api_key: str, timeout: int = 30):
         if not api_key:
             raise WowamError(
@@ -458,7 +489,10 @@ class CurseForge:
                              {"gameVersionTypeId": flavor, "pageSize": page_size})["data"]
 
     def files(self, file_ids: list[int]):
-        return self._request("/v1/mods/files", body={"fileIds": file_ids})["data"]
+        out = []
+        for i in range(0, len(file_ids), 100):
+            out += self._request("/v1/mods/files", body={"fileIds": file_ids[i:i + 100]})["data"]
+        return out
 
     def download_url(self, mod_id: int, file_id: int):
         try:
@@ -471,7 +505,10 @@ class CurseForge:
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(req, timeout=120) as r:
-                    return r.read()
+                    data = r.read(self.MAX_DOWNLOAD + 1)
+                if len(data) > self.MAX_DOWNLOAD:
+                    raise WowamError("Download is far larger than any addon; refusing it.")
+                return data
             except _NET_ERRORS as e:
                 if attempt == 2:
                     raise WowamError(f"Download failed: {e}")
@@ -776,7 +813,18 @@ class DownloadWatch:
 
 # --------------------------------------------------------------------------- manager
 
+def _locked(fn):
+    """Run a Manager method while holding the AddOns folder's lock (see Manager._lock)."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock():
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class Manager:
+    LOCK_WAIT, LOCK_STALE = 60.0, 600.0  # seconds to wait for another wowam; age at which its lock is abandoned
+
     def __init__(self, cfg: dict, log=print):
         self.cfg = cfg
         self.log = log
@@ -792,6 +840,9 @@ class Manager:
         self.flavor = self.resolve_flavor(cfg.get("flavor", "auto"))
         self.channel = CHANNELS.get(str(cfg.get("channel", "release")).lower(), 1)
         self.state = self._load_state()
+        self._sig = self._state_sig()
+        self._lock_depth = 0
+        self._clean_stale()
 
     # -- state
     def _load_state(self) -> dict:
@@ -812,6 +863,75 @@ class Manager:
 
     def save_state(self):
         _atomic_write_json(self.state_path, self.state)
+        self._sig = self._state_sig()
+
+    def _state_sig(self):
+        try:
+            st = self.state_path.stat()
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
+    def reload_state(self) -> bool:
+        """Pick up what another wowam (the scheduled updater while the GUI is open, or the other way round)
+        wrote since we last read or saved the state file. True if it had changed."""
+        if self._state_sig() == self._sig:
+            return False
+        self.state = self._load_state()
+        self._sig = self._state_sig()
+        return True
+
+    @contextlib.contextmanager
+    def _lock(self, wait: float | None = None):
+        """One wowam at a time changes an AddOns folder: Interface/wowam.lock exists while one is at work.
+        Taking it also reloads the state file, so nobody saves over the other's changes. Re-entrant."""
+        if self._lock_depth:
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+            return
+        path = self.interface / "wowam.lock"
+        deadline = time.time() + (self.LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+                break
+            except (FileExistsError, PermissionError):
+                try:  # left behind by a wowam that was killed
+                    if time.time() - path.stat().st_mtime > self.LOCK_STALE:
+                        path.unlink()
+                        continue
+                except OSError:
+                    pass
+                if time.time() >= deadline:
+                    raise WowamError("Another wowam (the scheduled updater, or a second window) is working on this "
+                                     "AddOns folder; try again in a moment.")
+                time.sleep(0.25)
+            except OSError as e:
+                raise WowamError(f"Can't write to {self.interface}: {e}")
+        self._lock_depth = 1
+        try:
+            self.reload_state()
+            yield
+        finally:
+            self._lock_depth = 0
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    def _clean_stale(self) -> None:
+        """Remove staging folders a killed wowam left in Interface (older than an hour: not someone's install)."""
+        for d in self.interface.glob(".wowam-*"):
+            try:
+                if d.is_dir() and time.time() - d.stat().st_mtime > 3600:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
 
     @property
     def installed(self) -> dict:
@@ -821,7 +941,16 @@ class Manager:
     def resolve_flavor(self, value) -> int:
         s = str(value).strip().lower()
         if s in ("", "auto"):
-            s = flavor_from_path(self.addons) or "retail"
+            s = flavor_from_path(self.addons)
+            if not s:
+                odd = next((p for p in self.addons.parts if re.fullmatch(r"_\w+_", p)), None)
+                if odd:  # e.g. _classic_: which Classic it holds changes over time, so don't guess silently
+                    self.log(f"! Can't tell the game version from the folder {odd}, so it's treated as retail. If "
+                             f"that's wrong, set it in Settings or with `wowam config --flavor <name or ID>` "
+                             f"(`wowam flavors` lists them).")
+                s = "retail"
+        # the name GitHub release.json files use for this flavor (None when only a numeric ID is known)
+        self.packager_flavor = None if s.isdigit() else PACKAGER_FLAVORS.get(s, s.split()[0] if " " not in s else None)
         if s.isdigit():
             return int(s)
         if s in FLAVOR_ALIASES:
@@ -840,7 +969,7 @@ class Manager:
         cache[s] = best["id"]
         try:  # remember it so later runs skip the lookup
             if CONFIG_PATH.exists():
-                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 raw.setdefault("flavor_cache", {})[s] = best["id"]
                 save_config(raw)
         except (OSError, json.JSONDecodeError):
@@ -944,11 +1073,48 @@ class Manager:
         if not folders:
             shutil.rmtree(staging, ignore_errors=True)
             raise WowamError(f"{mod_name}: zip contains no addon folders")
-        return staging, sorted(folders)
+        return staging, self._unwrap(staging, sorted(folders))
+
+    @staticmethod
+    def _toc_names(folder: Path) -> set:
+        """Addon names a folder's .toc files stand for ("Foo.toc", "Foo_Mainline.toc", "Foo-Classic.toc" -> Foo)."""
+        flavor = r"[-_](mainline|classic|vanilla|tbc|bcc|wrath|wotlkc|cata|mists|forever)$"
+        return {re.sub(flavor, "", p.stem, flags=re.I) for p in folder.glob("*.toc")}
+
+    def _unwrap(self, staging: Path, folders: list[str]) -> list[str]:
+        """Zips of a repository's source (GitHub's "Download ZIP") wrap everything in one folder such as
+        Addon-main. WoW only loads a folder named like its .toc, so use the addon folders inside it, or give
+        the folder its .toc's name."""
+        if len(folders) != 1:
+            return folders
+        top = staging / folders[0]
+        names = self._toc_names(top)
+        if not names:
+            inner = sorted(d.name for d in top.iterdir() if d.is_dir() and self._toc_names(d))
+            if not inner:
+                return folders
+            wrap = staging / ".wrap"
+            os.rename(top, wrap)
+            for n in inner:
+                os.rename(wrap / n, staging / n)
+            shutil.rmtree(wrap, ignore_errors=True)
+            return inner
+        if len(names) == 1 and folders[0].lower() not in {n.lower() for n in names}:
+            name = next(iter(names))
+            os.rename(top, staging / name)
+            return [name]
+        return folders
 
     def _swap_in(self, mod_id: str, staging: Path, new_folders: list[str], old_folders: list[str]):
         backup = self.backup_root / re.sub(r"[^\w.-]", "_", mod_id)  # 'gh:owner/repo' isn't a legal dir name
-        shutil.rmtree(backup, ignore_errors=True)
+        # the backup of the version before stays until this swap has worked
+        prev = backup.with_name(backup.name + ".prev")
+        shutil.rmtree(prev, ignore_errors=True)
+        if backup.exists():
+            try:
+                os.rename(backup, prev)
+            except OSError:
+                shutil.rmtree(backup, ignore_errors=True)
         backup.mkdir(parents=True, exist_ok=True)
         moved, placed = [], []
         try:
@@ -966,9 +1132,17 @@ class Manager:
             for f in moved:
                 if (backup / f).exists() and not (self.addons / f).exists():
                     _move_dir(backup / f, self.addons / f)
+            shutil.rmtree(backup, ignore_errors=True)
+            if prev.exists():
+                try:
+                    os.rename(prev, backup)
+                except OSError:
+                    pass
             hint = " Close WoW (or whatever has the addon's files open) and try again." \
                 if isinstance(e, PermissionError) else ""
             raise WowamError(f"Failed to install files ({e}); previous version restored.{hint}")
+        else:
+            shutil.rmtree(prev, ignore_errors=True)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -984,6 +1158,7 @@ class Manager:
         staging, new_folders = self._extract(self.cf.download(url), mod["name"])
         self._commit(mod, staging, new_folders, file=file, pinned=pinned, channel=channel)
 
+    @_locked
     def _commit(self, mod: dict, staging: Path, new_folders: list[str], file: dict | None = None,
                 pinned: bool = False, channel: str | None = None, version: str | None = None,
                 extra: dict | None = None):
@@ -1019,6 +1194,7 @@ class Manager:
         self.installed[mod_id].update(extra or {})
         self.save_state()
 
+    @_locked
     def install_local(self, path: str, mod_ref: str | None = None, delete_zip: bool = False) -> dict:
         """Install a zip the user downloaded by hand (for addons whose author blocks third-party downloads).
         The CurseForge project is read from X-Curse-Project-ID in the .toc unless mod_ref is given.
@@ -1111,6 +1287,24 @@ class Manager:
                     return mod
         return None
 
+    def _pick_github_zip(self, rel: dict, zips: list) -> dict | None:
+        """A release with several zips and no --asset: the one its release.json (written by the BigWigs
+        packager most addons use) lists for this game flavor, else the only one that isn't a "nolib" build."""
+        meta = next((a for a in rel.get("assets", []) if a.get("name") == "release.json"), None)
+        if meta and self.packager_flavor:
+            try:
+                info = json.loads(self.cf.download(meta["browser_download_url"]))
+                names = {r.get("filename") for r in info.get("releases", []) if not r.get("nolib") and any(
+                    m.get("flavor") == self.packager_flavor for m in r.get("metadata") or [])}
+            except (WowamError, ValueError, AttributeError, TypeError):
+                names = set()
+            hits = [a for a in zips if a["name"] in names]
+            if len(hits) == 1:
+                return hits[0]
+        full = [a for a in zips if "nolib" not in a["name"].lower()]
+        return full[0] if len(full) == 1 else None
+
+    @_locked
     def install_github(self, spec: str, asset_pattern: str | None = None, pinned: bool = False) -> None:
         """Install/update from the latest GitHub release zip of 'owner/repo' (or a github.com URL)."""
         m = re.search(r"github\.com/([^/\s]+)/([^/\s?#]+)", spec) or re.fullmatch(r"([\w.-]+)/([\w.-]+)", spec.strip())
@@ -1129,8 +1323,11 @@ class Manager:
             raise WowamError(f"{repo} {rel.get('tag_name')}: the release has no matching .zip asset "
                              f"(the author may not publish addon zips on GitHub).")
         if len(zips) > 1:
-            raise WowamError(f"{repo} {rel.get('tag_name')} has several zips ({', '.join(a['name'] for a in zips)}); "
-                             f"pick one with --asset <regex>.")
+            pick = self._pick_github_zip(rel, zips)
+            if not pick:
+                raise WowamError(f"{repo} {rel.get('tag_name')} has several zips ({', '.join(a['name'] for a in zips)}); "
+                                 f"pick one with --asset <regex>.")
+            zips = [pick]
         asset, tag = zips[0], rel.get("tag_name") or rel.get("name") or "?"
         key = f"gh:{repo}"
         mod = {"id": key, "name": repo.split("/")[1], "slug": repo.split("/")[1].lower(),
@@ -1141,6 +1338,7 @@ class Manager:
                      extra={"source": "github", "repo": repo, "tag": tag, "asset_pattern": asset_pattern,
                             "file_date": rel.get("published_at", "")})
 
+    @_locked
     def install(self, ref: str, channel: str | None = None, _seen=None) -> None:
         _seen = _seen if _seen is not None else set()
         mod = self.resolve_mod(ref)
@@ -1168,7 +1366,8 @@ class Manager:
 
         `blocked` means the author disallows third-party downloads (or it was installed by hand), so
         wowam can report the update but the user has to download the zip and run `install-file`."""
-        out, synced = [], False
+        out, synced, cands = [], {}, []
+        self.reload_state()
         ids = [int(i) for i in self.installed if i.isdigit()]
         for mod in (self.cf.mods(ids) if ids else []):
             mid = str(mod["id"])
@@ -1180,11 +1379,15 @@ class Manager:
             if not fid:
                 continue
             blocked = bool(entry.get("manual") or mod.get("allowModDistribution") is False)
-            latest = self.cf.files([fid])[0] if (blocked or fid != entry.get("file_id")) else {}
+            cands.append((mid, entry, mod, fid, blocked))
+        need = sorted({fid for _, entry, _, fid, blocked in cands if blocked or fid != entry.get("file_id")})
+        files = {f["id"]: f for f in self.cf.files(need)} if need else {}  # one request for all of them
+        for mid, entry, mod, fid, blocked in cands:
+            latest = files.get(fid, {})
             if blocked and entry.get("file_id") is None:
                 # Installed by hand and not matched to a CurseForge file: compare the .toc version instead.
                 if _version_in(entry.get("toc_version", ""), f"{latest.get('displayName')} {latest.get('fileName')}"):
-                    entry["file_id"], synced = fid, True
+                    entry["file_id"] = synced[mid] = fid
                     continue
             # Only a newer file is an update: one installed by hand may be an alpha newer than the channel's latest.
             if entry.get("file_id") is None or fid > entry["file_id"]:
@@ -1202,7 +1405,14 @@ class Manager:
                 out.append({"id": key, "entry": entry, "mod": None, "latest_file_id": None, "blocked": False,
                             "latest_version": tag})
         if synced:
-            self.save_state()
+            try:
+                with self._lock(wait=2):  # may have reloaded: apply to what is in the file now
+                    for mid, fid in synced.items():
+                        if mid in self.installed and self.installed[mid].get("file_id") is None:
+                            self.installed[mid]["file_id"] = fid
+                    self.save_state()
+            except WowamError:
+                pass  # someone else is at work; it is worked out again at the next check
         return out
 
     def manual_url(self, p: dict) -> str:
@@ -1216,6 +1426,7 @@ class Manager:
         return (f"{p['entry']['name']}: {p['entry'].get('version')}  →  {p['latest_version']} "
                 f"(manual download: {where}, then `wowam install-file <zip>`)")
 
+    @_locked
     def update(self, refs: list[str] | None = None) -> tuple[int, list[str]]:
         pending = self.check_updates()
         if refs:
@@ -1249,6 +1460,7 @@ class Manager:
                  + (f" {len(manual)} need a manual download." if manual else ""))
         return ok, failed
 
+    @_locked
     def remove(self, ref: str):
         mid, entry = self.find_entry(ref)
         # Move the folders out with atomic renames first, as an install does: deleting in place stops half-way
@@ -1272,11 +1484,13 @@ class Manager:
         self.log(f"Removed {entry['name']} ({', '.join(entry.get('folders', []))})")
 
     def set_pinned(self, ref: str, pinned: bool):
-        mid, entry = self.find_entry(ref)
-        entry["pinned"] = pinned
-        self.save_state()
+        with self._lock(wait=3):  # short: the GUI calls this from its own thread
+            mid, entry = self.find_entry(ref)
+            entry["pinned"] = pinned
+            self.save_state()
         self.log(f"{'Pinned' if pinned else 'Unpinned'} {entry['name']}")
 
+    @_locked
     def scan(self) -> tuple[int, list[str]]:
         """Adopt addons already in the AddOns folder using the X-Curse-Project-ID in their .toc."""
         tracked = {f for e in self.installed.values() for f in e.get("folders", [])}
@@ -1428,7 +1642,7 @@ def check_self_update(cfg: dict, force: bool = False) -> dict | None:
     try:
         info = newer_release()
     except WowamError:
-        info = None
+        return None  # not counted as checked: the GUI asks again within the hour
     cfg["last_update_check"] = int(time.time())
     update_config_file(last_update_check=cfg["last_update_check"])
     if info and not force and info["version"] == cfg.get("skipped_version"):

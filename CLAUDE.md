@@ -57,6 +57,11 @@ The owner is Will. He runs it on Windows and sometimes on Bazzite Linux (he dual
   The supported routes are: the author's GitHub release zips (`install --github`, fully automatic), or a zip the user downloads from CurseForge themselves (`install-file`).
 - **Manual installs** (`install_local`): with `delete_zip=True` the zip is removed after a successful install, never after a failure. The GUI always passes it; the CLI only with `install-file --delete-zip`. The project comes from `X-Curse-Project-ID` in the zip's `.toc`, else the `X-Website` CurseForge slug, else `--mod`. The zip is matched to a CurseForge file by file name; failing that, `toc_version` is compared with the latest file's name.
   `check`/`update` report manual addons' newer versions with a link instead of failing (`blocked` in `check_updates`), and never count them as failures.
+- **One wowam at a time per AddOns folder**: `Manager._lock()` (`Interface/wowam.lock`, re-entrant, waits `LOCK_WAIT` 60 s, a lock older than `LOCK_STALE` 10 min is taken over) wraps every operation that changes folders or state (`@_locked`); taking it calls `reload_state()`, so the scheduled updater and an open GUI don't save over each other. `check_updates` only reloads (no lock while on the network). The GUI's `_tick` reloads too and refreshes the list.
+- **Backups**: `_swap_in` keeps the previous backup (`<id>.prev`) until the new swap has worked. Staging folders (`.wowam-*`) older than an hour are removed when a `Manager` starts.
+- **GitHub releases with several zips**: `_pick_github_zip` uses the release's `release.json` (BigWigs packager: `filename`, `nolib`, `metadata[].flavor`; `Manager.packager_flavor` maps retail→`mainline`), else the only non-`nolib` zip, else asks for `--asset`.
+- **Source zips**: `_unwrap` drops a single wrapper folder with no `.toc` (`Addon-main/Addon/...`) or renames it to its `.toc`'s name.
+- **Unknown `_xxx_` game folders** (e.g. `_classic_`) log a warning and fall back to retail; their CurseForge IDs were never verified, so they aren't mapped.
 - **`scan`** adopts existing addons through the `## X-Curse-Project-ID` line in their `.toc` files. Adopted entries get `file_id: None`, so the next `update` reinstalls them once to sync (blocked addons are compared by `.toc` version instead).
 
 ## Real-API findings
@@ -77,7 +82,7 @@ Still open:
 ## Conventions
 - Keep it stdlib-only and Python 3.8-compatible (`from __future__ import annotations` is used for type hints; no backslashes inside f-string expressions).
 - User-facing errors raise `WowamError`; the CLI catches them and exits with code 2. `install` exits 1 when any addon wasn't installed.
-- Writing settings: `set_config_values(**changed)` (or the quiet `update_config_file`) with only the keys that changed. The in-memory `cfg` also holds one-run overrides (global `--addons-dir`/`--flavor`, `WOWAM_API_KEY`) that must not reach the file. The GUI's Settings and wizard still call `save_config(self.cfg)` (known gap).
+- Writing settings: `set_config_values(**changed)` (or the quiet `update_config_file`) with only the keys that changed. The in-memory `cfg` also holds one-run overrides (global `--addons-dir`/`--flavor`, `WOWAM_API_KEY`) that must not reach the file. Settings saves only the fields the user touched; the wizard skips a key that equals `WOWAM_API_KEY`.
 - Folder settings are stored absolute (`clean_addons_dir`, `clean_downloads_dir`).
 - GUI timers (`_drain`, `_tick`, `_poll_downloads`) reschedule themselves in `finally`/after a caught error: an exception in one callback must not stop the loop.
 - Add a mock-server test for every behavior change. Extend `tests/mock_cf.py` rather than mocking inside Python.

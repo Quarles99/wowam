@@ -116,8 +116,20 @@ curl -s -XPOST localhost:8765/admin/gh_tag -d '{"repo":"acme/ghaddon","tag":"v1.
 ok "github update detected" '$W check | grep -qi "ghaddon.*v1.1"'
 $W update
 ok "github update installed + backup (sanitized dir)" 'grep -q "v1.1" "$A/GhAddon/GhAddon.toc" && [ -d "$A/../wowam-backup/gh_acme_ghaddon" ]'
-$W install --github acme/multizip 2>&1 | tee /tmp/mz.txt
-ok "several zips -> asks for --asset" 'grep -q -- "--asset" /tmp/mz.txt'
+$W install --github acme/ambig 2>&1 | tee /tmp/mz.txt
+ok "several zips that can't be told apart -> asks for --asset" 'grep -q -- "--asset" /tmp/mz.txt'
+$W install --github acme/ambig --asset one >/dev/null
+ok "--asset picks the zip" '$W list | grep -qi "ambig"'
+$W remove "gh:acme/ambig" >/dev/null
+$W install --github acme/multizip >/dev/null 2>&1
+ok "a nolib zip next to the full one is skipped without asking" '$W list | grep -qi multizip'
+$W remove "gh:acme/multizip" >/dev/null
+$W install --github acme/flavors >/dev/null 2>&1
+ok "release.json picks the zip for this game (retail)" 'grep -q "Version: Flav.zip" "$A/Flav/Flav.toc"'
+$W remove "gh:acme/flavors" >/dev/null
+$W --flavor classic install --github acme/flavors >/dev/null 2>&1
+ok "release.json picks the zip for this game (classic)" 'grep -q "Version: Flav-classic.zip" "$A/Flav/Flav.toc"'
+$W remove "gh:acme/flavors" >/dev/null
 $W install --github acme/nozip 2>&1 | tee /tmp/nz.txt
 ok "release without zip explained" 'grep -q "no matching .zip" /tmp/nz.txt'
 $W install https://github.com/acme/ghaddon >/dev/null
@@ -270,6 +282,23 @@ ok "a config that isn't an object is an error too" 'grep -q "Config file is corr
 python3 test_gui_robust.py | tee /tmp/rb9.txt
 ok "GUI: damaged config offers a fresh start; a failing callback doesn't freeze it" 'grep -qE "^(ok|skip)" /tmp/rb9.txt'
 cp "$R/config.bak" "$CF"
+python3 - "$R/src.zip" "$R/src1.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:   # GitHub "Download ZIP" of a repo holding two addon folders
+    z.writestr("Pack-main/README.md", "hi")
+    z.writestr("Pack-main/Pack/Pack.toc", "## Title: Pack\n## Version: 1\n## X-Curse-Project-ID: 200\n")
+    z.writestr("Pack-main/Pack_Options/Pack_Options.toc", "## Title: Pack options\n")
+with zipfile.ZipFile(sys.argv[2], "w") as z:   # ...and of a repo that is the addon folder itself
+    z.writestr("Solo-1.2/Solo_Mainline.toc", "## Title: Solo\n## X-Curse-Project-ID: 400\n")
+    z.writestr("Solo-1.2/Solo.lua", "")
+PY
+wr install-file "$R/src.zip" >/dev/null 2>&1
+ok "a source zip's wrapper folder is dropped" '[ -f "$RA/Pack/Pack.toc" ] && [ -f "$RA/Pack_Options/Pack_Options.toc" ] && [ ! -e "$RA/Pack-main" ]'
+wr install-file "$R/src1.zip" >/dev/null 2>&1
+ok "a wrapper folder that is the addon gets its .toc name" '[ -f "$RA/Solo/Solo_Mainline.toc" ] && [ ! -e "$RA/Solo-1.2" ]'
+mkdir -p "$R/World of Warcraft/_classic_/Interface/AddOns"
+python3 "$ROOT/wowam.py" --addons-dir "$R/World of Warcraft/_classic_/Interface/AddOns" list > /tmp/rb11.txt 2>&1
+ok "an unrecognised game folder is called out, not silently retail" 'grep -q "_classic_" /tmp/rb11.txt && grep -q "treated as retail" /tmp/rb11.txt'
 python3 test_robust.py | tee /tmp/rb10.txt
 ok "remove and replace are all-or-nothing when a folder is locked" 'grep -q "^ok" /tmp/rb10.txt'
 

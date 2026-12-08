@@ -37,7 +37,7 @@ MODS = {100: ("Details! Damage Meter", "details"), 200: ("LibDep", "libdep"),
 LIVE = {100: [1001], 200: [2001], 300: [3001], 400: [4001], 500: [5001], 600: [6001, 6002]}  # visible files per mod
 
 
-GH = {"acme/ghaddon": "v1.0", "acme/multizip": "v1.0", "acme/nozip": "v1.0",
+GH = {"acme/ghaddon": "v1.0", "acme/multizip": "v1.0", "acme/nozip": "v1.0", "acme/ambig": "v1.0", "acme/flavors": "v1.0",
       # wowam's own releases, for the self-update tests
       "acme/selfupd": "v9.9.9", "acme/selfold": "v0.0.1", "acme/badsum": "v9.9.9", "acme/nosum": "v9.9.9"}  # repo -> latest tag
 SELF_REPOS = ("acme/selfupd", "acme/selfold", "acme/badsum", "acme/nosum")
@@ -50,7 +50,9 @@ def self_exe(repo):
 def gh_release(repo):
     tag = GH[repo]
     names = {"acme/ghaddon": [f"GhAddon-{tag}.zip", "release.json"], "acme/multizip": ["A-nolib.zip", "A.zip"],
-             "acme/nozip": [], "acme/selfupd": ["wowam.exe", "wowam.exe.sha256"],
+             "acme/nozip": [], "acme/ambig": ["A-one.zip", "A-two.zip"],
+             "acme/flavors": ["Flav.zip", "Flav-classic.zip", "Flav-forever.zip", "Flav-nolib.zip", "release.json"],
+             "acme/selfupd": ["wowam.exe", "wowam.exe.sha256"],
              "acme/selfold": ["wowam.exe", "wowam.exe.sha256"], "acme/badsum": ["wowam.exe", "wowam.exe.sha256"],
              "acme/nosum": ["wowam.exe"]}[repo]
     return {"tag_name": tag, "published_at": "2026-11-03T00:00:00Z",
@@ -123,8 +125,14 @@ class H(BaseHTTPRequestHandler):
             import hashlib
             digest = hashlib.sha256(b"something else" if repo == "acme/badsum" else self_exe(repo)).hexdigest()
             return self.send(None, raw=(digest + "  wowam.exe\n").encode(), ctype="text/plain")
+        if p.endswith("/release.json"):  # what the BigWigs packager attaches: which zip is for which game
+            rel = lambda name, flavor, nolib=False: {"filename": name, "nolib": nolib, "metadata": [{"flavor": flavor}]}
+            return self.send({"releases": [rel("Flav.zip", "mainline"), rel("Flav-classic.zip", "classic"),
+                                           rel("Flav-forever.zip", "forever"), rel("Flav-nolib.zip", "mainline", True)]})
         m = re.fullmatch(r"/gh/(\w+)/([^/]+)/(.+\.zip)", p)
-        if m: return self.send(None, raw=zip_of([("GhAddon", m[2])]), ctype="application/zip")
+        if m:  # acme/flavors: the .toc version says which zip it was
+            ver = m[3] if m[1] == "flavors" else m[2]
+            return self.send(None, raw=zip_of([("Flav" if m[1] == "flavors" else "GhAddon", ver)]), ctype="application/zip")
         m = re.fullmatch(r"/art/(.+)", p)
         if m:
             ART_HITS.append(m[1])

@@ -590,6 +590,8 @@ class App:
             self.check_app_update()
         if str(self.cfg.get("theme") or "auto").lower() == "auto":
             self.apply_theme()  # follows the OS if it flips between light and dark while we're open
+        if self.mgr and not self.busy and self.mgr.reload_state():
+            self.refresh_list()  # another wowam (the scheduled updater) changed things
         mins = self._auto_minutes()
         if mins > 0 and self.mgr and not self.busy and time.time() >= self.next_check:
             if self.cfg.get("auto_update"):
@@ -753,8 +755,12 @@ class App:
             self.run_bg("Removing", lambda: [self.mgr.remove(i) for i in ids], done)
 
     def toggle_pin(self):
-        for i in self.selected():
-            self.mgr.set_pinned(i, not self.mgr.installed[i].get("pinned"))
+        try:
+            for i in self.selected():
+                self.mgr.set_pinned(i, not self.mgr.installed[i].get("pinned"))
+        except (wowam.WowamError, KeyError) as e:
+            self.log(f"! {e}")
+            self.status.set(str(e))
         self.refresh_list()
 
     def scan(self, then_check=False):
@@ -923,6 +929,9 @@ class App:
             self.log("! Couldn't find your Downloads folder (pick one in Settings); once the zip is downloaded, "
                      "use “Install from file…”.")
             return False
+        saved = self.cfg.get("downloads_dir")
+        if saved and not os.environ.get("WOWAM_DOWNLOADS_DIR") and not Path(saved).expanduser().is_dir():
+            self.log(f"! The Downloads folder set in Settings ({saved}) isn't there right now; using {folder}.")
         if self.dl_watch is None:
             self.dl_watch = wowam.DownloadWatch(folder)
         else:
@@ -1140,6 +1149,7 @@ class App:
             "downloads_dir": tk.StringVar(value=str(self.cfg.get("downloads_dir") or wowam.downloads_dir(self.cfg) or "")),
         }
         shown_downloads = v["downloads_dir"].get()
+        shown = {k: var.get() for k, var in v.items()}
         auto_downloads = wowam.downloads_dir()
         r = 0
 
@@ -1231,6 +1241,10 @@ class App:
         ttk.Button(bg_frame, text="Disable", command=unsched).pack(side="left", padx=4)
 
         def save():
+            if self.busy:  # saving swaps the manager a running task is using
+                return messagebox.showinfo("Settings", "wowam is busy with another task; save again when it has "
+                                           "finished.", parent=win)
+            touched = {k for k, var in v.items() if var.get() != shown[k]}
             dl = v["downloads_dir"].get().strip()
             if dl != shown_downloads:  # untouched: keep what is saved, even a folder that is missing right now
                 try:
@@ -1254,7 +1268,11 @@ class App:
                     if k == "addons_dir" and val:  # absolute: the scheduled job starts in another folder
                         val = os.path.abspath(os.path.expanduser(val))
                 self.cfg[k] = val
-            wowam.save_config(self.cfg)
+            try:
+                # only what was changed here: self.cfg also holds a key that came from WOWAM_API_KEY
+                wowam.set_config_values(**{k: self.cfg[k] for k in touched})
+            except (wowam.WowamError, OSError) as e:
+                return messagebox.showerror("Settings", f"Couldn't save the settings: {e}", parent=win)
             win.destroy()
             if self.dl_watch and self.dl_watch.active:  # downloads being waited for: look in the new folder
                 folder = wowam.downloads_dir(self.cfg)
@@ -1989,7 +2007,13 @@ class SetupWizard:
         cfg["flavor"] = "auto"
         cfg["auto_check_minutes"] = 60 if self.autocheck.get() else 0
         cfg["auto_update"] = bool(self.autocheck.get() and self.autoinstall.get())
-        wowam.save_config(cfg)
+        keys = ["addons_dir", "flavor", "auto_check_minutes", "auto_update"]
+        if cfg.get("api_key") != os.environ.get("WOWAM_API_KEY"):  # a key from the environment stays there
+            keys.append("api_key")
+        try:
+            wowam.set_config_values(**{k: cfg[k] for k in keys})
+        except (wowam.WowamError, OSError) as e:
+            return messagebox.showerror("Setup", f"Couldn't save the settings: {e}", parent=self.win)
         shortcut = self.shortcut.get()
         adopt = self.adopt.get()
         self.win.destroy()

@@ -108,7 +108,7 @@ You can still manage them:
    The previous version is kept in `Interface/wowam-backup/`.
 
 If the author also publishes release zips on GitHub (Deadly Boss Mods does), `wowam install --github owner/repo` gets
-fully automatic updates instead. Set the `GITHUB_TOKEN` environment variable if you check many repos and hit GitHub's rate limit.
+fully automatic updates instead. When a release has several zips, wowam takes the one its `release.json` lists for your game version, or the only one that isn't a `nolib` build; otherwise pick one with `--asset <regex>`. Set the `GITHUB_TOKEN` environment variable if you check many repos and hit GitHub's rate limit.
 
 ## Notes
 

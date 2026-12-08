@@ -108,6 +108,16 @@ s.save()
 pump(lambda: not app.busy)
 check("a running watch follows the setting", app.dl_watch.active and app.dl_watch.folder == DL3)
 app.dl_watch.cancel("300")
+check("Settings saves only what was changed (not the key from WOWAM_API_KEY)",
+      os.environ.get("WOWAM_API_KEY") and os.environ["WOWAM_API_KEY"] not in wowam.CONFIG_PATH.read_text(encoding="utf-8"))
+infos = []
+wowam_gui.messagebox.showinfo = lambda *a, **k: infos.append(a)
+s = app.open_settings()
+app.busy = True
+s.save()
+app.busy = False
+check("Settings can't be saved under a running task", infos and s.winfo_exists())
+s.destroy()
 
 app.apply_theme(force=True)  # restyling with details windows open must not fail
 root.destroy()
