@@ -532,11 +532,35 @@ _INLINE = {"b": "b", "strong": "b", "i": "i", "em": "i", "u": "u", "code": "code
            "s": "s", "strike": "s", "del": "s"}
 
 
+def _img_length(value) -> int | str | None:
+    """An <img> width or height as the page gave it: pixels (int), a share of the page ("50%"), or None."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(px|%|r?em)?\s*(?:!important)?\s*", str(value or ""), re.I)
+    if not m or float(m[1]) <= 0:
+        return None
+    n, unit = float(m[1]), (m[2] or "px").lower()
+    if unit == "%":
+        return f"{min(n, 100):g}%"
+    return max(1, round(n * (16 if unit.endswith("em") else 1)))
+
+
+def _img_size(attrs: dict) -> tuple:
+    """(width, height) an author asked for, from the width/height attributes or the style (which wins, as in a
+    browser; max-width counts when no width is set). Each is pixels, "N%" or None."""
+    w, h = _img_length(attrs.get("width")), _img_length(attrs.get("height"))
+    css = {}
+    for part in str(attrs.get("style") or "").split(";"):
+        k, _, v = part.partition(":")
+        css[k.strip().lower()] = v
+    w = _img_length(css.get("width")) or w or _img_length(css.get("max-width"))
+    h = _img_length(css.get("height")) or h
+    return w, h
+
+
 class _DescriptionParser(HTMLParser):
     def __init__(self, base: str = ""):
         super().__init__(convert_charrefs=True)
         self.base = base
-        self.out: list = []      # ("text", str, tags, href) | ("img", src, alt, href)
+        self.out: list = []      # ("text", str, tags, href) | ("img", src, alt, href, (width, height))
         self.styles: list = []   # open inline/heading/pre/quote tags
         self.links: list = []    # hrefs of open <a> tags
         self.lists: list = []    # [kind, counter] per open <ul>/<ol>
@@ -615,7 +639,7 @@ class _DescriptionParser(HTMLParser):
         elif tag == "img":
             src = self._url(a.get("src") or a.get("data-src"))
             if src:
-                self.out.append(("img", src, (a.get("alt") or "").strip(), self._href()))
+                self.out.append(("img", src, (a.get("alt") or "").strip(), self._href(), _img_size(a)))
                 self.at_line_start = self.pending_space = False
         elif tag in _BLOCKS:
             self._break(2 if tag in ("p", "pre", "blockquote", "table") else 1)
@@ -660,7 +684,8 @@ class _DescriptionParser(HTMLParser):
 
 def description_runs(html: str, base: str = "") -> list:
     """Turn a CurseForge description or changelog (HTML) into runs a text view can show:
-    ("text", text, tags, href) with tags from h1 h2 h3 b i u s code pre quote li, and ("img", url, alt, href).
+    ("text", text, tags, href) with tags from h1 h2 h3 b i u s code pre quote li, and
+    ("img", url, alt, href, (width, height)) with the size the page asked for (pixels, "N%" or None each).
     Scripts, styles and embedded frames are dropped; only http(s) links and images are kept."""
     p = _DescriptionParser(base)
     try:

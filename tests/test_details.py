@@ -33,7 +33,26 @@ check("links keep their url", ("text", "a link", (), "https://x.com/a") in runs)
 check("scripts and styles dropped", "evil" not in text and "p{}" not in text)
 check("bullets and nesting", "• one\n• two\n    • nested" in text)
 check("numbered lists", "1. first\n2. second" in text)
-check("protocol-relative image made https", ("img", "https://media.forgecdn.net/x.png", "shot", None) in runs)
+check("protocol-relative image made https", ("img", "https://media.forgecdn.net/x.png", "shot", None, (None, None)) in runs)
+sizes = {r[2]: r[4] for r in wowam.description_runs(
+    '<img src="https://x/a.png" alt="attr" width="300" height="200">'
+    '<img src="https://x/b.png" alt="css" width="900" style="width: 50%; height:auto">'
+    '<img src="https://x/c.png" alt="max" style="max-width:240px">'
+    '<img src="https://x/d.png" alt="em" style="width:10em">'
+    '<img src="https://x/e.png" alt="junk" width="auto" height="-5">') if r[0] == "img"}
+check("image size from width/height attributes", sizes["attr"] == (300, 200))
+check("style wins over attributes; percent kept", sizes["css"] == ("50%", None))
+check("max-width counts as the width", sizes["max"] == (240, None))
+check("em converted to pixels", sizes["em"] == (160, None))
+check("unusable sizes ignored", sizes["junk"] == (None, None))
+import wowam_gui  # noqa: E402  (only its pure helper; no window is opened)
+fit = lambda *a: (lambda z, s: z / s)(*wowam_gui.image_scale(*a))
+check("no size: shown as it is when it fits", wowam_gui.image_scale(400, 300, None, 680) == (1, 1))
+check("too wide: shrunk to the text width", 0.60 < fit(1000, 500, None, 680) <= 0.68)
+check("page's width honoured", 0.45 < fit(600, 400, (300, None), 680) <= 0.5)
+check("height alone works too", 0.2 < fit(600, 400, (None, 100), 680) <= 0.25)
+check("percent is of the text width", 0.3 < fit(1000, 500, ("50%", None), 680) <= 0.34)
+check("never enlarged", wowam_gui.image_scale(100, 100, (400, None), 680) == (1, 1))
 check("javascript: links and data: images dropped",
       all(r[3] is None for r in runs if r[0] == "text" and "bad" in r[1]) and
       not any(r[0] == "img" and r[1].startswith("data:") for r in runs))

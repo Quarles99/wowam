@@ -81,6 +81,27 @@ def index_file_name(mod: dict | None, file_id) -> str | None:
     return None
 
 
+def image_scale(nat_w: int, nat_h: int, size, avail: int) -> tuple:
+    """How to show a description's picture: (zoom, subsample) for Tk's PhotoImage, which scales by whole
+    numbers only, so zoom/subsample is the closest fraction to the size the page asked for (`size`: width and
+    height, each pixels, "N%" of the text width, or None). Never wider than the text (`avail`), never enlarged."""
+    w, h = size or (None, None)
+    if isinstance(w, str):
+        w = avail * float(w.rstrip("%")) / 100
+    ratio = w / nat_w if w else (h / nat_h if isinstance(h, int) else 1.0)
+    ratio = min(ratio, avail / nat_w, 1.0)
+    if ratio >= 0.97:
+        return 1, 1
+    best = (1, max(1, -(-1 // ratio)))  # whole-number shrink: always fits
+    for zoom in (2, 3, 4):
+        if nat_w * nat_h * zoom * zoom > 12_000_000:  # the zoomed copy lives in memory for a moment
+            break
+        sub = -(-zoom // ratio)  # round up, so it is never larger than asked
+        if abs(zoom / sub - ratio) < abs(best[0] / best[1] - ratio) - 1e-9:
+            best = (zoom, sub)
+    return int(best[0]), int(best[1])
+
+
 def set_dark_titlebar(win, dark: bool) -> None:
     """Windows 10/11: make the native title bar match the theme. Silently does nothing elsewhere."""
     if os.name != "nt":
@@ -1303,7 +1324,7 @@ class DetailsWindow:
     addon's release notes), the latest file for this game version and its changelog, and the matching action:
     Install, Update, or for addons whose author blocks third-party downloads, "Download on CurseForge" (the
     browser fetches the zip; App.watch_download installs it when it lands in the Downloads folder)."""
-    IMG_W, MAX_IMGS, IMG_BYTES = 600, 24, 4_000_000
+    MAX_IMGS, IMG_BYTES = 24, 4_000_000
 
     def __init__(self, app: "App", key: str, mod: dict | None = None):
         self.app, self.key = app, str(key)
@@ -1507,7 +1528,7 @@ class DetailsWindow:
                 mark = f"img{len(imgs)}"
                 t.mark_set(mark, "end-1c")
                 t.mark_gravity(mark, "left")
-                imgs.append((mark, r[1], r[2], r[3]))
+                imgs.append((mark, r[1], r[2], r[3], r[4] if len(r) > 4 else None))
             else:
                 t.insert("end", f"[image{': ' + r[2] if r[2] else ''}]", self._link_tags(r[3] or r[1]))
         t.configure(state="disabled")
@@ -1527,7 +1548,7 @@ class DetailsWindow:
         """Fetch the description's pictures on a worker thread. PNG and GIF go to Tk as they are (it decodes them
         natively, fast); baseline JPEG is decoded by wowam_art and handed over as PNG; anything else stays a link."""
         def bg():
-            for mark, src, alt, href in imgs:
+            for mark, src, alt, href, size in imgs:
                 if gen != self.gen:
                     return
                 data = None
@@ -1539,10 +1560,15 @@ class DetailsWindow:
                         data = wowam_art.decode_jpeg(raw).tk_data()
                 except Exception:  # a broken or unsupported picture becomes a link to it
                     data = None
-                self.app.ui(lambda m=mark, d=data, a=alt, s=src, h=href: self._put_image(gen, m, d, a, s, h))
+                self.app.ui(lambda m=mark, d=data, a=alt, s=src, h=href, z=size: self._put_image(gen, m, d, a, s, h, z))
         threading.Thread(target=bg, daemon=True).start()
 
-    def _put_image(self, gen, mark, data, alt, src, href):
+    def _text_width(self) -> int:
+        """Room for a picture: the text area's width without its padding (a sensible guess before it is drawn)."""
+        w = self.text.winfo_width()
+        return max(160, (w if w > 1 else 680) - 2 * int(self.text.cget("padx")) - 8)
+
+    def _put_image(self, gen, mark, data, alt, src, href, size=None):
         if gen != self.gen or not self.win.winfo_exists():
             return
         t = self.text
@@ -1552,9 +1578,12 @@ class DetailsWindow:
             if data:
                 try:
                     photo = tk.PhotoImage(master=self.win, data=data)
-                    shrink = -(-photo.width() // self.IMG_W)
-                    if shrink > 1:
-                        photo = photo.subsample(shrink)
+                    # the size the page gave it (width/height/style), and never wider than the text
+                    zoom, sub = image_scale(photo.width(), photo.height(), size, self._text_width())
+                    if zoom > 1:
+                        photo = photo.zoom(zoom)
+                    if sub > 1:
+                        photo = photo.subsample(sub)
                 except tk.TclError:
                     photo = None
             if photo:
