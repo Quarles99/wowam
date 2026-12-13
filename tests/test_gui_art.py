@@ -21,18 +21,11 @@ except Exception as e:  # headless Linux without a display
 wowam.check_self_update = lambda *a, **k: None  # no network beyond the mock
 problems = []
 
-# a config from before 1.5 that saved theme "auto" (the old default) moves to the Warcraft look, once
+# the Warcraft look is opt-in now (the default follows the OS), so this test asks for it
 raw = json.loads(wowam.CONFIG_PATH.read_text(encoding="utf-8"))
-raw.pop("look_upgraded", None)
-raw.update(theme="auto", frogs=0)
+raw.update(theme="warcraft", frogs=0)
 wowam.CONFIG_PATH.write_text(json.dumps(raw), encoding="utf-8")
 app = wowam_gui.App(root)
-saved = json.loads(wowam.CONFIG_PATH.read_text(encoding="utf-8"))
-if app.theme_name != "warcraft" or saved.get("theme") != "warcraft" or not saved.get("look_upgraded"):
-    problems.append(f"old 'auto' config not moved to the Warcraft look: {app.theme_name}, {saved.get('theme')}")
-again = {"theme": "auto", "look_upgraded": True}
-if wowam_gui.upgrade_look(again) or again["theme"] != "auto":
-    problems.append("a later choice of 'auto' was overridden")
 
 
 def pump_until(cond, seconds=30):

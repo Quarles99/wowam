@@ -154,7 +154,7 @@ DEFAULT_CONFIG = {
     "install_dependencies": True,
     "auto_check_minutes": 60,
     "auto_update": False,
-    "theme": "warcraft",  # GUI look: warcraft (classic WoW UI art), or plain auto (follow the OS), light or dark
+    "theme": "auto",  # GUI look: auto (follow the OS), light, dark, or warcraft (classic WoW UI art)
     "check_for_updates": True,  # once a day, look for a newer wowam on GitHub (the GUI offers a one-click update)
     "downloads_dir": "",  # folder watched for hand-downloaded zips; empty = the system's Downloads folder
 }
@@ -1900,7 +1900,7 @@ def main(argv=None) -> int:
     c.add_argument("--addons-dir", dest="set_dir")
     c.add_argument("--flavor", dest="set_flavor"); c.add_argument("--channel", choices=CHANNELS)
     c.add_argument("--deps", choices=["on", "off"], help="auto-install required dependencies")
-    c.add_argument("--theme", choices=THEMES, help="GUI look: warcraft (classic WoW art), or plain auto (follows the OS), light, dark")
+    c.add_argument("--theme", choices=THEMES, help="GUI look: auto (follows the OS, the default), light, dark, or warcraft (classic WoW art)")
     c.add_argument("--downloads-dir", dest="set_downloads",
                    help="folder the GUI watches for addon zips you download by hand ('auto' = your Downloads folder)")
 

@@ -190,7 +190,7 @@ python3 test_gui_art.py | tee /tmp/ga.txt
 ok "GUI: Warcraft theme, list icons, frog counter" 'grep -qE "^(ok|skip)" /tmp/ga.txt'
 python3 test_gui_menu.py | tee /tmp/gm2.txt
 ok "GUI: app icon, toolbar menus, disable/enable" 'grep -qE "^(ok|skip)" /tmp/gm2.txt'
-ok "default theme is warcraft" 'python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.DEFAULT_CONFIG[\"theme\"])" "$ROOT" | grep -q warcraft'
+ok "default theme follows the OS (auto)" 'python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.DEFAULT_CONFIG[\"theme\"])" "$ROOT" | grep -qx auto'
 
 echo "--- theme"
 $W config --theme dark >/dev/null

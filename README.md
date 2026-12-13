@@ -11,7 +11,7 @@ It has a CLI and a GUI and works on Windows, Linux (including Wine/Proton/Lutris
 
 Every toolbar action is an icon; hover one to see its name. From left to right: check for updates, update all, update selected, browse / install, install from file, manual downloads, scan folder, details, disable / enable, pin / unpin, remove, and settings (the gear).
 
-(Shown in the dark theme. The default theme is the Warcraft look.)
+(Shown in the dark theme. The default theme follows your system's light or dark setting; the classic Warcraft look is one setting away.)
 
 ## Easy install (no command line)
 
@@ -81,7 +81,7 @@ To manage your retail install as well, add `--addons-dir ".../_retail_/Interface
 | `wowam shortcut` | Put a desktop shortcut that opens the graphical manager |
 | `wowam self-update` | Check for a newer wowam (`--check` only reports; with the packaged exe it installs it after asking, or with `--yes`) |
 | `wowam config --downloads-dir D:/Downloads` | The folder the GUI watches for addon zips you download by hand (default: your system's Downloads folder; `auto` goes back to it). Also in the GUI's Settings |
-| `wowam config --theme dark` | GUI look: `warcraft` (the default: the classic WoW UI art, fetched once from a mirror and cached, with addon icons in the WoW icon frame), or plain `auto` (follows your system's dark/light setting), `light` or `dark`. Also in the GUI's Settings |
+| `wowam config --theme dark` | GUI look: `auto` (the default: follows your system's dark/light setting), `light`, `dark`, or `warcraft` (the classic WoW UI art, fetched once from a mirror and cached, with addon icons in the WoW icon frame). Also in the GUI's Settings |
 
 Some API keys can't search by name, and CurseForge then answers 403. wowam then searches the 500 most popular addons itself, which covers nearly everything people look for. For a less popular addon, use `wowam browse` or install by numeric project ID
 (shown as "Project ID" on the addon's CurseForge page), for example `wowam install 18808`.

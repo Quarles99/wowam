@@ -43,20 +43,6 @@ PALETTES = {
 NAMED_FONTS = ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont", "TkCaptionFont", "TkTooltipFont")
 
 
-def upgrade_look(cfg: dict) -> bool:
-    """Once per config: move a saved theme of "auto" to the Warcraft look. Before 1.5, "auto" was the default
-    and Settings saved it with everything else, so it rarely means anyone chose it. A later choice of "auto"
-    sticks (look_upgraded marks the config as done). Returns True when it switched."""
-    if cfg.get("look_upgraded"):
-        return False
-    switch = str(cfg.get("theme") or "").lower() == "auto"
-    cfg["look_upgraded"] = True
-    if switch:
-        cfg["theme"] = "warcraft"
-    wowam.update_config_file(look_upgraded=True, **({"theme": "warcraft"} if switch else {}))
-    return switch
-
-
 def wow_font_family(root, addons_dir=None) -> str:
     """WoW's UI font, Friz Quadrata: installed on the system, or a FRIZQT__.TTF found in a WoW folder, an addon
     or picked in Settings (loaded for this process only). Else the closest classic serif this system has."""
@@ -192,7 +178,6 @@ class App:
     def __init__(self, root):
         self.root = root
         self.cfg = wowam.load_config()
-        upgrade_look(self.cfg)
         self.theme_name = None
         self.pal = PALETTES["light"]
         self.mgr: wowam.Manager | None = None
@@ -382,7 +367,7 @@ class App:
 
     # ------------------------------------------------------------ theme
     def resolve_theme(self) -> str:
-        t = str(self.cfg.get("theme") or "warcraft").lower()
+        t = str(self.cfg.get("theme") or "auto").lower()
         if t == "auto":
             return "dark" if wowam.system_prefers_dark() else "light"
         return t if t in PALETTES else "warcraft"
