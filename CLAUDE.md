@@ -1,6 +1,7 @@
-# CLAUDE.md — wowam (WoW addon manager)
+# CLAUDE.md — wowam, shown to users as FrogAM (WoW addon manager)
 
 ## What this is
+The user-facing name is **FrogAM** (window titles, setup wizard, dialogs, README, desktop shortcut). Internal names stay `wowam` on purpose: the `wowam` command, `wowam.py`/`wowam_gui.py`, `wowam.exe` + `wowam.exe.sha256` release assets (self-update needs them), `UPDATE_REPO`, the config folder, `wowam-state.json`, `WOWAM_*` env vars, the `wowam-update` scheduled task.
 wowam is a World of Warcraft addon manager that installs and auto-updates addons from the **official CurseForge Core API** (`https://api.curseforge.com`, `x-api-key` header), and from **GitHub release zips** for addons whose authors block third-party downloads on CurseForge.
 It's built mainly for **WoW: Forever**, which launched 2026-11-04 and installs to `World of Warcraft/_forever_/Interface/AddOns`. Retail and Classic work too.
 The owner is Will. He runs it on Windows and sometimes on Bazzite Linux (he dual-boots).

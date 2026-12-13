@@ -205,7 +205,7 @@ class App:
         self.dl_queue: list = []            # finished zips waiting for the worker to be free
         self._dl_polling = False
 
-        root.title(f"WoW Addon Manager {wowam.__version__}")
+        root.title(f"FrogAM {wowam.__version__}")
         try:  # our own icon (drawn in wowam_art, so it needs no file next to the script) instead of Tk's feather
             self.app_icon = tk.PhotoImage(master=root, data=wowam_art.app_icon(64).tk_data())
             root.iconphoto(True, self.app_icon)  # True: dialogs get it too
@@ -691,9 +691,9 @@ class App:
         if err or not info:
             if force:
                 if err:
-                    messagebox.showerror("wowam", err)
+                    messagebox.showerror("FrogAM", err)
                 else:
-                    messagebox.showinfo("wowam", f"wowam {wowam.__version__} is the latest version.")
+                    messagebox.showinfo("FrogAM", f"FrogAM {wowam.__version__} is the latest version.")
             return
         self.update_info = info
         self.show_banner(info)
@@ -702,7 +702,7 @@ class App:
         for w in self.banner.winfo_children():
             w.destroy()
         ttk.Label(self.banner, style="Banner.TLabel",
-                  text=f"wowam {info['version']} is available (you have {wowam.__version__}).").pack(side="left")
+                  text=f"FrogAM {info['version']} is available (you have {wowam.__version__}).").pack(side="left")
         ttk.Button(self.banner, text="✕", width=3, command=self.hide_banner).pack(side="right")
         ttk.Button(self.banner, text="Skip this version", command=self.skip_app_update).pack(side="right", padx=4)
         if wowam.FROZEN and info.get("exe_url") and info.get("sha_url"):
@@ -733,12 +733,12 @@ class App:
         if not info:
             return
         if self.busy:
-            return messagebox.showinfo("wowam", "Please wait for the current task to finish first.")
-        if not messagebox.askyesno("Update wowam", f"Download wowam {info['version']} and restart now?\n\n"
+            return messagebox.showinfo("FrogAM", "Please wait for the current task to finish first.")
+        if not messagebox.askyesno("Update FrogAM", f"Download FrogAM {info['version']} and restart now?\n\n"
                                    "Your settings and installed addons are not affected."):
             return
         self._lock(True)
-        self.status.set("Updating wowam…")
+        self.status.set("Updating FrogAM…")
 
         def bg():
             err = None
@@ -817,7 +817,7 @@ class App:
         for iid in sel:
             if self.tree.exists(iid):
                 self.tree.selection_add(iid)
-        self.root.title(f"WoW Addon Manager — {len(items)} addons" + (f", {n_upd} updates" if n_upd else ""))
+        self.root.title(f"FrogAM — {len(items)} addons" + (f", {n_upd} updates" if n_upd else ""))
         self.want_icons([(mid, e.get("folders") or [], None) for mid, e in items])
         self._sync_toolbar()
         self.details = [d for d in self.details if d.win.winfo_exists()]
@@ -1010,7 +1010,7 @@ class App:
         f.pack(fill="both", expand=True)
         ttk.Label(f, wraplength=720, justify="left",
                   text="These authors don't allow other programs to download their addons. Open each page and download "
-                       "the zip: wowam installs it when it lands in your Downloads folder (or choose “Install zip(s)…”), "
+                       "the zip: FrogAM installs it when it lands in your Downloads folder (or choose “Install zip(s)…”), "
                        "then keeps tracking it.").pack(anchor="w")
         # Buttons and message are packed (from the bottom) before the list, so a short window
         # shrinks the list instead of cutting off the buttons.
@@ -1160,7 +1160,7 @@ class App:
             if key:
                 self.dl_queue.append(str(path))
             elif messagebox.askyesno("Install downloaded zip?",
-                                     f"{path.name} just finished downloading. Is it an addon you want wowam to "
+                                     f"{path.name} just finished downloading. Is it an addon you want FrogAM to "
                                      f"install? (The zip is deleted after it installs.)", parent=self.root):
                 self.dl_queue.append(str(path))
         if self.dl_queue and not self.busy:
@@ -1240,7 +1240,7 @@ class App:
                                  f"popular addons." + (" Less popular ones may be missing: paste an ID or "
                                                        "CurseForge URL and press Install." if r.get("truncated") else ""))
                     info.set(f"{describe(len(tree.get_children()))}{note}  Double-click an addon for its details. "
-                             f"“Manual download” addons open their CurseForge page; wowam installs the zip once "
+                             f"“Manual download” addons open their CurseForge page; FrogAM installs the zip once "
                              f"it's in your Downloads folder.")
                 self.ui(show)
             threading.Thread(target=bg, daemon=True).start()
@@ -1268,7 +1268,7 @@ class App:
             if not refs:
                 return
             if self.busy:  # run_bg would drop it without a word
-                return info.set("wowam is busy with another task; try again when it has finished.")
+                return info.set("FrogAM is busy with another task; try again when it has finished.")
             win.destroy()
             self.run_bg("Installing", lambda: self._install_refs(refs))
 
@@ -1422,7 +1422,7 @@ class App:
         row("Auto-check every (min, 0 = off)", ttk.Entry(f, textvariable=v["auto_check_minutes"], width=8))
         row("", ttk.Checkbutton(f, text="Install updates automatically (not just notify)", variable=v["auto_update"]))
         row("", ttk.Checkbutton(f, text="Install required dependencies", variable=v["install_dependencies"]))
-        row("", ttk.Checkbutton(f, text="Check for new versions of wowam (once a day)", variable=v["check_for_updates"]),
+        row("", ttk.Checkbutton(f, text="Check for new versions of FrogAM (once a day)", variable=v["check_for_updates"]),
             ttk.Button(f, text="Check now", command=lambda: self.check_app_update(force=True)))
 
         bg_frame = ttk.LabelFrame(f, text="Background updates (when this window is closed)", padding=8)
@@ -1442,7 +1442,7 @@ class App:
 
         def save():
             if self.busy:  # saving swaps the manager a running task is using
-                return messagebox.showinfo("Settings", "wowam is busy with another task; save again when it has "
+                return messagebox.showinfo("Settings", "FrogAM is busy with another task; save again when it has "
                                            "finished.", parent=win)
             touched = {k for k, var in v.items() if var.get() != shown[k]}
             dl = v["downloads_dir"].get().strip()
@@ -1817,7 +1817,7 @@ class DetailsWindow:
             elif self.blocked():
                 text, on = "Download on CurseForge", True
                 info += ("  The author only allows downloads from CurseForge's site: download the zip there and "
-                         "wowam installs it when it lands in your Downloads folder.")
+                         "FrogAM installs it when it lands in your Downloads folder.")
             else:
                 text, on = ("Update" if entry else "Install"), True
         if app.busy:
@@ -1838,7 +1838,7 @@ class DetailsWindow:
                                    f"{app.dl_watch.folder}… (or use “Install from file…”)")
             return
         if app.busy:
-            return self.file_info.set("wowam is busy with another task; try again when it has finished.")
+            return self.file_info.set("FrogAM is busy with another task; try again when it has finished.")
         if key in app.mgr.installed:
             app.run_bg("Updating", lambda: app.mgr.update([key]), lambda r: app._after_update([key], result=r))
         else:
@@ -2043,7 +2043,7 @@ class SetupWizard:
         self.app = app
         self.win = tk.Toplevel(app.root)
         app.style_window(self.win)
-        self.win.title("Welcome to wowam")
+        self.win.title("Welcome to FrogAM")
         self.win.geometry("660x480")
         self.win.transient(app.root)
         self.win.protocol("WM_DELETE_WINDOW", self.win.destroy)
@@ -2091,7 +2091,7 @@ class SetupWizard:
     # -- pages
     def page_key(self):
         self.heading("Step 1 of 3 — Connect to CurseForge")
-        self.para("wowam downloads addons from CurseForge. That needs a free personal key, which you only "
+        self.para("FrogAM downloads addons from CurseForge. That needs a free personal key, which you only "
                   "have to set up once:")
         self.para("1.  Click “Open CurseForge” and sign in (or create a free account).\n"
                   "2.  Go to “API keys”, create a key and copy it.  New keys can take a little while to be approved.\n"
@@ -2146,10 +2146,10 @@ class SetupWizard:
 
     def page_finish(self):
         self.heading("Step 3 of 3 — Almost done")
-        self.para(f"wowam will manage:\n{self.dir.get()}")
+        self.para(f"FrogAM will manage:\n{self.dir.get()}")
         for var, text in [
                 (self.adopt, "Include the addons I already have installed (recommended)"),
-                (self.autocheck, "Check for updates automatically while wowam is open"),
+                (self.autocheck, "Check for updates automatically while FrogAM is open"),
                 (self.autoinstall, "Also install those updates automatically"),
                 (self.shortcut, "Put a shortcut on my desktop")]:
             ttk.Checkbutton(self.body, text=text, variable=var).pack(anchor="w", pady=3)
@@ -2254,14 +2254,14 @@ def run_gui() -> int:
         wowam.load_config()
     except wowam.WowamError as e:  # the packaged exe has no console to show this on
         aside = wowam.CONFIG_PATH.with_name("config.corrupt.json")
-        if not messagebox.askyesno("wowam", f"{e}\n\nStart with fresh settings? The damaged file is kept as "
+        if not messagebox.askyesno("FrogAM", f"{e}\n\nStart with fresh settings? The damaged file is kept as "
                                             f"{aside.name}, and your installed addons are not touched."):
             root.destroy()
             return 2
         try:
             os.replace(wowam.CONFIG_PATH, aside)
         except OSError as e2:
-            messagebox.showerror("wowam", f"Couldn't move the damaged file aside: {e2}")
+            messagebox.showerror("FrogAM", f"Couldn't move the damaged file aside: {e2}")
             root.destroy()
             return 2
     App(root)

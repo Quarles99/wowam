@@ -1,4 +1,6 @@
-# wowam — WoW Addon Manager (CurseForge)
+# FrogAM — a WoW addon manager (CurseForge)
+
+(Formerly wowam. The command, `wowam.exe`, the config folder and the state file keep the old name so existing installs keep working.)
 
 A small, dependency-free WoW addon manager that uses the **official CurseForge API**.
 It has a CLI and a GUI and works on Windows, Linux (including Wine/Proton/Lutris installs) and macOS.

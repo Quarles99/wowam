@@ -1616,7 +1616,7 @@ def _self_cmd() -> list[str]:
 
 
 def create_shortcut(dest_dir: Path | None = None) -> Path:
-    """Put a 'WoW Addon Manager' shortcut that opens the GUI on the desktop (or in dest_dir)."""
+    """Put a 'FrogAM' shortcut that opens the GUI on the desktop (or in dest_dir)."""
     exe, *rest = _self_cmd()
     if os.name == "nt":
         exe = exe.replace("python.exe", "pythonw.exe")  # no console window
@@ -1625,7 +1625,7 @@ def create_shortcut(dest_dir: Path | None = None) -> Path:
             out = subprocess.run(["powershell", "-NoProfile", "-Command",
                                   "[Environment]::GetFolderPath('Desktop')"], capture_output=True, text=True, **_HIDDEN)
             dest_dir = Path(out.stdout.strip() or Path.home() / "Desktop")
-        link = Path(dest_dir) / "WoW Addon Manager.lnk"
+        link = Path(dest_dir) / "FrogAM.lnk"
         args = " ".join(f'"{r}"' for r in rest + ["gui"])
         ps = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{q(link)}');"
               f"$s.TargetPath='{q(exe)}';$s.Arguments='{q(args)}';"
@@ -1641,7 +1641,7 @@ def create_shortcut(dest_dir: Path | None = None) -> Path:
             dest_dir = desk if desk.is_dir() else Path.home() / ".local" / "share" / "applications"
         Path(dest_dir).mkdir(parents=True, exist_ok=True)
         link = Path(dest_dir) / "wowam.desktop"
-        link.write_text("[Desktop Entry]\nType=Application\nName=WoW Addon Manager\n"
+        link.write_text("[Desktop Entry]\nType=Application\nName=FrogAM\n"
                         "Comment=World of Warcraft addon manager\nTerminal=false\n"
                         "Exec=" + " ".join(f'"{c}"' for c in [exe] + rest + ["gui"]) + "\n")
         link.chmod(0o755)

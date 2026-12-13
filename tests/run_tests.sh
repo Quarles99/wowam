@@ -169,7 +169,7 @@ $W install https://www.curseforge.com/wow/addons/details >/dev/null
 echo "--- desktop shortcut"
 SC=$(mktemp -d)
 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.create_shortcut(wowam.Path(sys.argv[2])))" "$ROOT" "$SC"
-ok "shortcut file created" '[ -n "$(ls "$SC" | grep -iE "wowam|wow addon manager")" ]'
+ok "shortcut file created" '[ -n "$(ls "$SC" | grep -iE "wowam|frogam|wow addon manager")" ]'
 
 echo "--- api key checks"
 python3 test_keys.py | tee /tmp/ky.txt
