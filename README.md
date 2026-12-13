@@ -5,6 +5,18 @@
 A small, dependency-free WoW addon manager that uses the **official CurseForge API**.
 It has a CLI and a GUI and works on Windows, Linux (including Wine/Proton/Lutris installs) and macOS.
 
+## Screenshots
+
+![Your addons, with updates, pinned and disabled addons](docs/screenshots/main.png)
+
+Every toolbar action is an icon; hover one to see its name. From left to right: check for updates, update all, update selected, browse / install, install from file, manual downloads, scan folder, details, disable / enable, pin / unpin, remove, and settings.
+
+| Browse and install | Addon details |
+| --- | --- |
+| ![Browse popular addons](docs/screenshots/browse.png) | ![An addon's page, with Update and View on CurseForge](docs/screenshots/details.png) |
+
+(The screenshots use sample data from a test server and the dark theme. The default theme is the Warcraft look.)
+
 ## Easy install (no command line)
 
 **Windows, easiest:** download `wowam.exe` from the [latest Release](../../releases/latest) and double-click it. No Python needed.
