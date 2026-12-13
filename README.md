@@ -7,15 +7,11 @@ It has a CLI and a GUI and works on Windows, Linux (including Wine/Proton/Lutris
 
 ## Screenshots
 
-![Your addons, with updates, pinned and disabled addons](docs/screenshots/main.png)
+![Your addons, with an update available, a pinned addon and a disabled addon](docs/screenshots/main.png)
 
-Every toolbar action is an icon; hover one to see its name. From left to right: check for updates, update all, update selected, browse / install, install from file, manual downloads, scan folder, details, disable / enable, pin / unpin, remove, and settings.
+Every toolbar action is an icon; hover one to see its name. From left to right: check for updates, update all, update selected, browse / install, install from file, manual downloads, scan folder, details, disable / enable, pin / unpin, remove, and settings (the gear).
 
-| Browse and install | Addon details |
-| --- | --- |
-| ![Browse popular addons](docs/screenshots/browse.png) | ![An addon's page, with Update and View on CurseForge](docs/screenshots/details.png) |
-
-(The screenshots use sample data from a test server and the dark theme. The default theme is the Warcraft look.)
+(Shown in the dark theme. The default theme is the Warcraft look.)
 
 ## Easy install (no command line)
 
