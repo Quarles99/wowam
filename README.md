@@ -66,6 +66,7 @@ To manage your retail install as well, add `--addons-dir ".../_retail_/Interface
 | `wowam install --github DeadlyBossMods/DeadlyBossMods` | Install from the latest GitHub release zip (also accepts a github.com URL; `--asset REGEX` picks one if a release has several zips). Updates are tracked by release tag |
 | `wowam install-file Auctionator-341.zip` | Install a zip you downloaded yourself. See [Addons that block third-party downloads](#addons-that-block-third-party-downloads) |
 | `wowam list` / `remove` / `pin` / `unpin` | Self-explanatory (`list` shows each addon's source: curseforge, github or manual) |
+| `wowam disable <addon>` / `enable <addon>` | Switch an addon off without uninstalling it: its folders move to `Interface/wowam-disabled`, so WoW doesn't load them, and updates skip it until you enable it again |
 | `wowam gui` | Open the graphical manager |
 | `wowam shortcut` | Put a desktop shortcut that opens the graphical manager |
 | `wowam self-update` | Check for a newer wowam (`--check` only reports; with the packaged exe it installs it after asking, or with `--yes`) |

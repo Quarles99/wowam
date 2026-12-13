@@ -1171,3 +1171,193 @@ def frog(leap: bool = False, scale: int = 2) -> Image:
                     for dx in range(scale):
                         img.put(x * scale + dx, y * scale + dy, c + (255,))
     return img
+
+
+# =========================================================================== the application icon
+
+_ICON_MASTER = 128
+
+
+def _rrect_depth(x: float, y: float, size: int, r: float) -> float:
+    """How far inside a rounded square (side `size`, corner radius r) the point is; negative outside."""
+    cx = min(max(x, r), size - r)
+    cy = min(max(y, r), size - r)
+    corner = r - ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+    return min(corner, x + 0.5, y + 0.5, size - x - 0.5, size - y - 0.5) if corner < r else min(
+        x + 0.5, y + 0.5, size - x - 0.5, size - y - 0.5)
+
+
+def app_icon_master() -> Image:
+    """wowam's own icon at 128x128: the frog on a dark tile with a gold rim, like an action-bar button."""
+    n = _ICON_MASTER
+    img = Image(n, n)
+    r = 24.0
+    for y in range(n):
+        t = y / (n - 1)
+        for x in range(n):
+            d = _rrect_depth(x + 0.5, y + 0.5, n, r)
+            if d <= 0:
+                continue
+            a = 255 if d >= 1 else int(d * 255)
+            if d < 6:                                   # gold rim, brighter along the top
+                k = 1.0 - 0.35 * t
+                col = (int(222 * k), int(178 * k), int(76 * k))
+            elif d < 8:                                 # dark groove inside it
+                col = (40, 28, 12)
+            else:                                       # the tile: warm dark gradient with a soft glow up top
+                g = 1.0 - 0.45 * t
+                col = (int(70 * g), int(52 * g), int(34 * g))
+            img.put(x, y, col + (a,))
+    f = frog(False, 6)
+    box = f.bbox() or (0, 0, f.w, f.h)
+    img.over(f.crop(*box), (n - box[2]) // 2, (n - box[3]) // 2 + 2)
+    return img
+
+
+def app_icon(size: int = 64) -> Image:
+    """The application icon at the given size (master scaled with area averaging)."""
+    master = app_icon_master()
+    return master if size == _ICON_MASTER else master.scale(size, size)
+
+
+def to_ico(sizes=(16, 24, 32, 48, 64, 128, 256)) -> bytes:
+    """A Windows .ico holding PNG-compressed images (Vista and later) of the app icon."""
+    master = app_icon_master()
+    big = master.scale(256, 256)
+    pngs = []
+    for s in sizes:
+        im = big if s == 256 else master.scale(s, s)
+        pngs.append((s, im.to_png()))
+    head = struct.pack("<HHH", 0, 1, len(pngs))
+    offset = 6 + 16 * len(pngs)
+    entries, blobs = b"", b""
+    for s, data in pngs:
+        entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset + len(blobs))
+        blobs += data
+    return head + entries + blobs
+
+
+# =========================================================================== toolbar icons
+
+import math  # noqa: E402
+
+
+def _seg_dist(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+def _in_poly(px, py, pts):
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi, xj, yj = pts[i][0], pts[i][1], pts[j][0], pts[j][1]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+W = 0.085  # stroke width in icon units (the icon is a 1x1 square)
+
+
+def _line(*pts, w=W):
+    """A polyline stroked with width w."""
+    return lambda x, y: any(_seg_dist(x, y, *pts[i], *pts[i + 1]) <= w / 2 for i in range(len(pts) - 1))
+
+
+def _oring(cx, cy, r, w=W, a0=0.0, a1=360.0, rx=None):
+    """A circle outline (or an arc from a0 to a1 degrees, counter-clockwise on screen); rx makes it an ellipse."""
+    def f(x, y):
+        dx, dy = (x - cx) / (rx / r if rx else 1.0), y - cy
+        if abs(math.hypot(dx, dy) - r) > w / 2:
+            return False
+        if a1 - a0 >= 360:
+            return True
+        a = math.degrees(math.atan2(-dy, dx)) % 360
+        return (a - a0) % 360 <= (a1 - a0)
+    return f
+
+
+def _disc(cx, cy, r):
+    return lambda x, y: math.hypot(x - cx, y - cy) <= r
+
+
+def _poly(*pts):
+    return lambda x, y: _in_poly(x, y, pts)
+
+
+def _arrow_head(cx, cy, dx, dy, size=0.17):
+    """A filled triangle with its tip at (cx, cy) pointing along (dx, dy)."""
+    n = math.hypot(dx, dy)
+    dx, dy = dx / n, dy / n
+    bx, by = cx - dx * size, cy - dy * size
+    return _poly((cx, cy), (bx - dy * size * 0.8, by + dx * size * 0.8), (bx + dy * size * 0.8, by - dx * size * 0.8))
+
+
+def _arc_arrow(cx, cy, r, a0, a1):
+    a = math.radians(a1)
+    px, py = cx + r * math.cos(a), cy - r * math.sin(a)
+    return [_oring(cx, cy, r, a0=a0, a1=a1), _arrow_head(px - math.sin(a) * 0.12, py - math.cos(a) * 0.12,
+                                                         -math.sin(a), -math.cos(a), 0.27)]
+
+
+def _gear():
+    add = [_disc(.5, .5, .3)] + [_line((.5 + .26 * math.cos(math.radians(a)), .5 + .26 * math.sin(math.radians(a))),
+                                       (.5 + .4 * math.cos(math.radians(a)), .5 + .4 * math.sin(math.radians(a))),
+                                       w=.15) for a in range(0, 360, 45)]
+    return add, [_disc(.5, .5, .13)]
+
+
+_DOWN = [_line((.5, .12), (.5, .6)), _arrow_head(.5, .78, 0, 1, .26), _line((.2, .9), (.8, .9))]
+# name -> (shapes to draw, shapes to cut out of them)
+ICON_SHAPES = {
+    "check": (_arc_arrow(.5, .5, .32, 25, 315), []),
+    "update_all": ([_line((.27, .12), (.5, .35), (.73, .12)),
+                    _line((.27, .42), (.5, .65), (.73, .42)), _line((.2, .88), (.8, .88))], []),
+    "update": (_DOWN, []),
+    "browse": ([_oring(.5, .5, .38), _oring(.5, .5, .38, rx=.16), _line((.12, .5), (.88, .5), w=.07)], []),
+    "install_file": ([_line((.22, .1), (.22, .9), (.78, .9), (.78, .34), (.54, .1), (.22, .1)),
+                      _line((.54, .1), (.54, .34), (.78, .34)), _line((.5, .5), (.5, .72)),
+                      _arrow_head(.5, .8, 0, 1, .17)], []),
+    "manual": ([_line((.12, .3), (.12, .88), (.7, .88), (.7, .55)), _line((.12, .3), (.42, .3)),
+                _line((.4, .6), (.84, .16)), _line((.6, .14), (.86, .14), (.86, .4))], []),
+    "scan": ([_line((.1, .22), (.4, .22), (.5, .34), (.9, .34), (.9, .82), (.1, .82), (.1, .22)),
+              _oring(.5, .6, .11, w=.07)], []),
+    "details": ([_oring(.5, .5, .4), _disc(.5, .32, .06), _line((.5, .46), (.5, .72))], []),
+    "disable": ([_oring(.5, .5, .38), _line((.24, .24), (.76, .76))], []),
+    "enable": ([_oring(.5, .5, .38), _line((.3, .52), (.45, .67), (.72, .34))], []),
+    "pin": ([_poly((.36, .1), (.64, .1), (.6, .42), (.76, .58), (.24, .58), (.4, .42)), _line((.5, .55), (.5, .92))], []),
+    "unpin": ([_poly((.36, .1), (.64, .1), (.6, .42), (.76, .58), (.24, .58), (.4, .42)), _line((.5, .55), (.5, .92)),
+               _line((.14, .14), (.86, .86))], []),
+    "remove": ([_line((.15, .26), (.85, .26)), _line((.38, .26), (.38, .13), (.62, .13), (.62, .26)),
+                _line((.24, .34), (.3, .9), (.7, .9), (.76, .34)), _line((.5, .46), (.5, .78), w=.07)], []),
+    "settings": _gear(),
+}
+
+
+_ICON_ALPHA: dict = {}  # (name, size) -> alpha values; the shapes are drawn once, then tinted per color
+
+
+def toolbar_icon(name: str, rgb, size: int = 20) -> Image:
+    """A flat one-color icon (our own drawings, anti-aliased by 3x3 supersampling) in the given color."""
+    alpha = _ICON_ALPHA.get((name, size))
+    if alpha is None:
+        add, cut = ICON_SHAPES[name]
+        n = 3
+        alpha = []
+        for py in range(size):
+            for px in range(size):
+                hit = 0
+                for sy in range(n):
+                    for sx in range(n):
+                        x, y = (px + (sx + .5) / n) / size, (py + (sy + .5) / n) / size
+                        if any(f(x, y) for f in add) and not any(f(x, y) for f in cut):
+                            hit += 1
+                alpha.append(hit * 255 // (n * n))
+        _ICON_ALPHA[(name, size)] = alpha
+    px = bytearray()
+    for a in alpha:
+        px += bytes((rgb[0], rgb[1], rgb[2], a))
+    return Image(size, size, px)

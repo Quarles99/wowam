@@ -861,6 +861,7 @@ class Manager:
         self.interface = self.addons.parent
         self.state_path = self.interface / "wowam-state.json"
         self.backup_root = self.interface / "wowam-backup"
+        self.disabled_root = self.interface / "wowam-disabled"  # switched-off addons wait here, out of WoW's sight
         self.cf = CurseForge(cfg.get("api_key", ""))
         self.flavor = self.resolve_flavor(cfg.get("flavor", "auto"))
         self.channel = CHANNELS.get(str(cfg.get("channel", "release")).lower(), 1)
@@ -1189,9 +1190,12 @@ class Manager:
                 extra: dict | None = None):
         """Swap extracted folders in (with backup/rollback) and record the addon in the state file."""
         mod_id = str(mod["id"])
-        old = self.installed.get(mod_id, {}).get("folders", [])
+        was_off = bool(self.installed.get(mod_id, {}).get("disabled"))
+        old = [] if was_off else self.installed.get(mod_id, {}).get("folders", [])
 
         self._swap_in(mod_id, staging, new_folders, old)
+        if was_off:  # a fresh install of a switched-off addon turns it back on
+            shutil.rmtree(self._disabled_dir(mod_id), ignore_errors=True)
 
         # Folders another tracked addon owned now belong to this one. (After the swap: a failed swap puts
         # everything back, and must leave the other addon's entry as it was too.)
@@ -1397,7 +1401,7 @@ class Manager:
         for mod in (self.cf.mods(ids) if ids else []):
             mid = str(mod["id"])
             entry = self.installed.get(mid)
-            if not entry or entry.get("pinned"):
+            if not entry or entry.get("pinned") or entry.get("disabled"):
                 continue
             ch = CHANNELS.get(entry.get("channel") or "", self.channel)
             fid = self.latest_file_id(mod, ch)
@@ -1419,7 +1423,7 @@ class Manager:
                 out.append({"id": mid, "entry": entry, "mod": mod, "latest_file_id": fid, "blocked": blocked,
                             "latest_version": latest.get("displayName") or latest.get("fileName") or str(fid)})
         for key, entry in list(self.installed.items()):
-            if entry.get("source") != "github" or entry.get("pinned"):
+            if entry.get("source") != "github" or entry.get("pinned") or entry.get("disabled"):
                 continue
             try:
                 tag = _github_latest(entry["repo"]).get("tag_name")
@@ -1491,22 +1495,67 @@ class Manager:
         # Move the folders out with atomic renames first, as an install does: deleting in place stops half-way
         # when WoW has a file open, leaving a broken addon that is no longer tracked.
         trash = Path(tempfile.mkdtemp(prefix=".wowam-rm-", dir=self.interface))
+        home = self._disabled_dir(mid) if entry.get("disabled") else self.addons  # where its folders are now
         moved = []
         try:
             for f in entry.get("folders", []):
-                if (self.addons / f).is_dir():
-                    _move_dir(self.addons / f, trash / f)
+                if (home / f).is_dir():
+                    _move_dir(home / f, trash / f)
                     moved.append(f)
         except OSError as e:
             for f in moved:
-                _move_dir(trash / f, self.addons / f)
+                _move_dir(trash / f, home / f)
             shutil.rmtree(trash, ignore_errors=True)
             raise WowamError(f"Couldn't remove {entry['name']} ({e}); nothing was changed. "
                              f"Close WoW (or whatever has the addon's files open) and try again.")
         shutil.rmtree(trash, ignore_errors=True)
+        if entry.get("disabled"):
+            shutil.rmtree(self._disabled_dir(mid), ignore_errors=True)
         del self.installed[mid]
         self.save_state()
         self.log(f"Removed {entry['name']} ({', '.join(entry.get('folders', []))})")
+
+    def _disabled_dir(self, mod_id: str) -> Path:
+        return self.disabled_root / re.sub(r"[^\w.-]", "_", mod_id)
+
+    @_locked
+    def set_enabled(self, ref: str, enabled: bool) -> bool:
+        """Switch an addon off (its folders move to Interface/wowam-disabled, so WoW doesn't load them) or back on,
+        without uninstalling. All-or-nothing, like remove. Returns False when it already was that way."""
+        mid, entry = self.find_entry(ref)
+        if bool(entry.get("disabled")) == (not enabled):
+            return False
+        away = self._disabled_dir(mid)
+        src, dst = (away, self.addons) if enabled else (self.addons, away)
+        folders = entry.get("folders", [])
+        if enabled:
+            clash = [f for f in folders if (dst / f).exists()]
+            if clash:
+                raise WowamError(f"Can't enable {entry['name']}: {', '.join(clash)} already exists in the AddOns "
+                                 f"folder. Remove or rename it first.")
+        moved = []
+        try:
+            dst.mkdir(parents=True, exist_ok=True)
+            for f in folders:
+                if (src / f).is_dir():
+                    _move_dir(src / f, dst / f)
+                    moved.append(f)
+        except OSError as e:
+            for f in moved:
+                _move_dir(dst / f, src / f)
+            raise WowamError(f"Couldn't {'enable' if enabled else 'disable'} {entry['name']} ({e}); nothing was "
+                             f"changed. Close WoW (or whatever has the addon's files open) and try again.")
+        if enabled:
+            entry.pop("disabled", None)
+            try:
+                away.rmdir()
+            except OSError:
+                pass
+        else:
+            entry["disabled"] = True
+        self.save_state()
+        self.log(f"{'Enabled' if enabled else 'Disabled'} {entry['name']}")
+        return True
 
     def set_pinned(self, ref: str, pinned: bool):
         with self._lock(wait=3):  # short: the GUI calls this from its own thread
@@ -1876,6 +1925,8 @@ def main(argv=None) -> int:
     u = sub.add_parser("update", help="update all (or named) addons"); u.add_argument("refs", nargs="*")
     u.add_argument("--quiet", action="store_true")
     r = sub.add_parser("remove", help="uninstall an addon"); r.add_argument("refs", nargs="+")
+    p = sub.add_parser("disable", help="switch an addon off without uninstalling it"); p.add_argument("refs", nargs="+")
+    p = sub.add_parser("enable", help="switch a disabled addon back on"); p.add_argument("refs", nargs="+")
     p = sub.add_parser("pin", help="freeze an addon at its current version"); p.add_argument("refs", nargs="+")
     p = sub.add_parser("unpin", help="allow updates again"); p.add_argument("refs", nargs="+")
     sub.add_parser("scan", help="adopt addons already in your AddOns folder")
@@ -2023,7 +2074,7 @@ def main(argv=None) -> int:
         elif a.cmd == "list":
             src = lambda e: e.get("source") or ("manual" if e.get("manual") else "curseforge")
             rows = [[e["name"][:36], (e.get("version") or "")[:40], e.get("release_type") or "?", src(e),
-                     "pinned" if e.get("pinned") else "", mid]
+                     "disabled" if e.get("disabled") else ("pinned" if e.get("pinned") else ""), mid]
                     for mid, e in sorted(m.installed.items(), key=lambda kv: kv[1]["name"].lower())]
             print(_fmt_table(rows, ["NAME", "VERSION", "TYPE", "SOURCE", "", "ID"]) if rows else
                   "Nothing installed yet. Try `wowam scan` or `wowam install <slug>`.")
@@ -2040,6 +2091,9 @@ def main(argv=None) -> int:
         elif a.cmd == "remove":
             for ref in a.refs:
                 m.remove(ref)
+        elif a.cmd in ("enable", "disable"):
+            for ref in a.refs:
+                m.set_enabled(ref, a.cmd == "enable")
         elif a.cmd in ("pin", "unpin"):
             for ref in a.refs:
                 m.set_pinned(ref, a.cmd == "pin")

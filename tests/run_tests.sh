@@ -152,6 +152,20 @@ ok "replaced github entry is dropped (no double tracking)" '! $W list | grep -q 
 echo "--- failed swap rolls back"
 ok "locked/failed folder swap restores previous version" 'python3 test_rollback.py | grep -q "^ok"'
 
+echo "--- disable / enable"
+$W install https://www.curseforge.com/wow/addons/details >/dev/null
+$W disable details >/dev/null
+ok "disable moves folders out of AddOns"  '[ ! -d "$A/Details" ] && [ -f "$A/../wowam-disabled/100/Details/core.lua" ]'
+ok "disabled addon is listed as such"     '$W list | grep -i details | grep -q disabled'
+ok "update leaves a disabled addon alone" '$W update >/dev/null; [ ! -d "$A/Details" ]'
+$W enable details >/dev/null
+ok "enable restores the folders"          '[ -f "$A/Details/core.lua" ] && [ ! -d "$A/../wowam-disabled/100" ]'
+ok "enable on an enabled addon is a no-op" '$W enable details >/dev/null && [ -d "$A/Details" ]'
+$W disable details >/dev/null
+$W remove details >/dev/null
+ok "remove works on a disabled addon"     '[ ! -d "$A/Details" ] && [ ! -d "$A/../wowam-disabled/100" ] && ! $W list | grep -qi details'
+$W install https://www.curseforge.com/wow/addons/details >/dev/null
+
 echo "--- desktop shortcut"
 SC=$(mktemp -d)
 python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.create_shortcut(wowam.Path(sys.argv[2])))" "$ROOT" "$SC"
@@ -174,6 +188,8 @@ python3 test_art.py | tee /tmp/art.txt
 ok "image codecs, texture cache, addon icons" 'grep -q "^ok" /tmp/art.txt'
 python3 test_gui_art.py | tee /tmp/ga.txt
 ok "GUI: Warcraft theme, list icons, frog counter" 'grep -qE "^(ok|skip)" /tmp/ga.txt'
+python3 test_gui_menu.py | tee /tmp/gm2.txt
+ok "GUI: app icon, toolbar menus, disable/enable" 'grep -qE "^(ok|skip)" /tmp/gm2.txt'
 ok "default theme is warcraft" 'python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import wowam; print(wowam.DEFAULT_CONFIG[\"theme\"])" "$ROOT" | grep -q warcraft'
 
 echo "--- theme"

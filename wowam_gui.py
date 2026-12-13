@@ -102,6 +102,59 @@ def image_scale(nat_w: int, nat_h: int, size, avail: int) -> tuple:
     return int(best[0]), int(best[1])
 
 
+TOOL_ICON = 20  # px, toolbar icons
+
+
+class Tooltip:
+    """A small label under a widget after the mouse rests on it (Tk has none of its own)."""
+    DELAY = 350
+
+    def __init__(self, app, widget, text):
+        self.app, self.widget, self.text = app, widget, text
+        self.win = self.job = None
+        widget.bind("<Enter>", self._enter, add="+")
+        for ev in ("<Leave>", "<ButtonPress>", "<Destroy>"):
+            widget.bind(ev, self._hide, add="+")
+
+    def _enter(self, _e=None):
+        self._hide()
+        self.job = self.widget.after(self.DELAY, self._show)
+
+    def _show(self):
+        self.job = None
+        try:
+            if not self.widget.winfo_exists():
+                return
+            p = self.app.pal
+            self.win = tk.Toplevel(self.widget)
+            self.win.wm_overrideredirect(True)
+            self.win.configure(background=p["border"])
+            tk.Label(self.win, text=self.text(), background=p["field"], foreground=p["fg"], padx=6, pady=2,
+                     font=self.app.fonts["tip"]).pack(padx=1, pady=1)
+            self.win.update_idletasks()
+            x = min(self.widget.winfo_rootx(), self.widget.winfo_screenwidth() - self.win.winfo_reqwidth() - 4)
+            self.win.wm_geometry(f"+{max(0, x)}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
+        except tk.TclError:
+            self.win = None
+
+    def _hide(self, _e=None):
+        if self.job:
+            try:
+                self.widget.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+        if self.win:
+            try:
+                self.win.destroy()
+            except tk.TclError:
+                pass
+            self.win = None
+
+    def restyle(self):
+        self._hide()
+
+
 def set_dark_titlebar(win, dark: bool) -> None:
     """Windows 10/11: make the native title bar match the theme. Silently does nothing elsewhere."""
     if os.name != "nt":
@@ -136,6 +189,11 @@ class App:
         self._dl_polling = False
 
         root.title(f"WoW Addon Manager {wowam.__version__}")
+        try:  # our own icon (drawn in wowam_art, so it needs no file next to the script) instead of Tk's feather
+            self.app_icon = tk.PhotoImage(master=root, data=wowam_art.app_icon(64).tk_data())
+            root.iconphoto(True, self.app_icon)  # True: dialogs get it too
+        except (tk.TclError, wowam_art.ImageError):
+            pass
         root.geometry("1200x620")
         root.minsize(760, 420)
 
@@ -151,7 +209,7 @@ class App:
         self.blank_icon = tk.PhotoImage(width=ICON, height=ICON)  # keeps names aligned while icons load
         self.fonts = {"title": tkfont.Font(root, size=13, weight="bold"),
                       "button": tkfont.Font(root, size=9, weight="bold"),
-                      "log": tkfont.Font(root, size=10)}
+                      "log": tkfont.Font(root, size=10), "tip": tkfont.Font(root, size=9)}
         self.plain_fonts = {n: tkfont.nametofont(n).cget("family") for n in NAMED_FONTS}
         self.wow_family = wow_font_family(root, self.cfg.get("addons_dir") or None)
         self.banner = ttk.Frame(root, style="Banner.TFrame", padding=(10, 6))  # shown only when wowam has an update
@@ -159,16 +217,31 @@ class App:
         bar.pack(fill="x")
         self.buttons = []
         # Packed first so a narrow window clips the other buttons, never this one.
-        self.settings_btn = ttk.Button(bar, text="Settings", command=self.open_settings)
-        self.settings_btn.pack(side="right")
-        for text, cmd in [("Check for updates", self.check), ("Update all", self.update_all),
-                          ("Update selected", self.update_selected), ("Browse / Install…", self.open_install),
-                          ("Install from file…", self.install_from_file), ("Manual downloads…", self.open_manual), ("Remove", self.remove), ("Pin / Unpin", self.toggle_pin),
-                          ("Scan folder", self.scan), ("Details…", self.open_details_selected)]:
-            b = ttk.Button(bar, text=text, command=cmd)
-            b.pack(side="left", padx=(0, 4))
-            self.buttons.append(b)
-        bar.bind("<Configure>", self._fit_settings_button)
+        self.menus: list = []               # every tk.Menu, restyled with the theme
+        self.tips: list = []                # toolbar tooltips
+        self.tool: dict = {}                # toolbar key -> button
+        self.tool_text: dict = {}           # toolbar key -> what its tooltip says right now
+        self.tool_icon: dict = {}           # toolbar key -> icon name right now
+        self.tool_imgs: dict = {}           # (icon name, state) -> PhotoImage
+        # Packed first so a narrow window clips the other buttons, never this one.
+        self._tool_button("settings", "Settings", self.open_settings, side="right")
+        groups = [[("check", "Check for updates", self.check), ("update_all", "Update all", self.update_all),
+                   ("update", "Update selected", self.update_selected)],
+                  [("browse", "Browse / Install…", self.open_install),
+                   ("install_file", "Install from file…", self.install_from_file),
+                   ("manual", "Manual downloads…", self.open_manual), ("scan", "Scan folder", self.scan)],
+                  [("details", "Details…", self.open_details_selected), ("toggle", "Disable", self.toggle_enabled),
+                   ("pin", "Pin", self.toggle_pin), ("remove", "Remove…", self.remove)]]
+        for n, grp in enumerate(groups):
+            if n:
+                ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+            for key, text, cmd in grp:
+                self._tool_button(key, text, cmd, side="left")
+        # the right-click menu on the list: what acts on the selected rows, with labelled items
+        self.addon_menu = self._menu(bar, [
+            ("Update selected", self.update_selected), ("Details…", self.open_details_selected), None,
+            ("Disable", self.toggle_enabled), ("Pin", self.toggle_pin), None, ("Remove…", self.remove)],
+            before=self._refresh_addon_menu)
 
         pane = ttk.PanedWindow(root, orient="vertical")
         pane.pack(fill="both", expand=True, padx=8)
@@ -188,6 +261,8 @@ class App:
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")  # first, so a wide list can't squeeze it out
         self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Button-3>", self._row_menu)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._sync_toolbar())
         self.tree.bind("<Double-1>", lambda e: self.tree.identify_row(e.y) and self.open_details(self.tree.identify_row(e.y)))
         pane.add(tree_frame, weight=4)
 
@@ -214,6 +289,79 @@ class App:
         else:
             self.status.set("Not set up yet.")
             root.after(300, self.setup)
+
+    # ------------------------------------------------------------ toolbar
+    def _tool_button(self, key, text, cmd, side):
+        b = ttk.Button(self.bar, command=cmd, style="Tool.TButton", takefocus=False)
+        b.pack(side=side, padx=(0, 3) if side == "left" else 0)
+        self.tool[key] = b
+        self.tool_text[key] = text
+        self.tool_icon[key] = {"toggle": "disable", "pin": "pin"}.get(key, key)
+        self.buttons.append(b)
+        self.tips.append(Tooltip(self, b, lambda k=key: self.tool_text[k]))
+
+    def _build_tool_icons(self):
+        """Monochrome icons in the theme's text colors (normal, under the mouse, disabled)."""
+        p = self.pal
+        rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+        cols = {"normal": rgb(p["fg"]), "active": rgb("#ffffff" if self.theme_name == "warcraft" else p["accent"]),
+                "disabled": rgb(p["muted"])}
+        self.tool_imgs = {}
+        for name in {n for n in wowam_art.ICON_SHAPES}:
+            for state, c in cols.items():
+                self.tool_imgs[(name, state)] = tk.PhotoImage(
+                    master=self.root, data=wowam_art.toolbar_icon(name, c, TOOL_ICON).tk_data())
+        self._sync_toolbar()
+
+    def _sync_toolbar(self):
+        """Pin/Unpin and Disable/Enable show what they'd do to the selected addons."""
+        entries = [self.mgr.installed[i] for i in self.selected() if i in self.mgr.installed] if self.mgr else []
+        off = bool(entries) and all(e.get("disabled") for e in entries)
+        pinned = bool(entries) and all(e.get("pinned") for e in entries)
+        self.tool_icon["toggle"], self.tool_text["toggle"] = ("enable", "Enable") if off else ("disable", "Disable")
+        self.tool_icon["pin"], self.tool_text["pin"] = ("unpin", "Unpin") if pinned else ("pin", "Pin")
+        for key, b in self.tool.items():
+            name = self.tool_icon[key]
+            if (name, "normal") in self.tool_imgs:
+                b.configure(image=(self.tool_imgs[(name, "normal")], "disabled", self.tool_imgs[(name, "disabled")],
+                                   "active", self.tool_imgs[(name, "active")]))
+
+    # ------------------------------------------------------------ menus
+    def _menu(self, parent, items, before=None):
+        """A tk.Menu of (label, command) items (None = separator), styled by apply_theme.
+        `before` runs each time it opens, to adjust labels and enabled states."""
+        m = tk.Menu(parent, tearoff=0, postcommand=before)
+        for it in items:
+            m.add_separator() if it is None else m.add_command(label=it[0], command=it[1])
+        self.menus.append(m)
+        self._style_menu(m)
+        return m
+
+    def _style_menu(self, m):
+        p = self.pal
+        m.configure(background=p["field"], foreground=p["fg"], activebackground=p["sel"],
+                    activeforeground=p["sel_fg"], disabledforeground=p["muted"], borderwidth=1, relief="solid")
+
+    def _refresh_addon_menu(self):
+        """Label the toggles for what they'd do to the selection, and grey out what needs one."""
+        ids = self.selected()
+        entries = [self.mgr.installed[i] for i in ids if i in self.mgr.installed] if self.mgr else []
+        off = bool(entries) and all(e.get("disabled") for e in entries)
+        pinned = bool(entries) and all(e.get("pinned") for e in entries)
+        m = self.addon_menu
+        m.entryconfigure(0, state="normal" if entries else "disabled")
+        m.entryconfigure(1, state="normal" if len(entries) == 1 else "disabled")
+        m.entryconfigure(3, label="Enable" if off else "Disable", state="normal" if entries else "disabled")
+        m.entryconfigure(4, label="Unpin" if pinned else "Pin", state="normal" if entries else "disabled")
+        m.entryconfigure(6, state="normal" if entries else "disabled")
+
+    def _row_menu(self, event):
+        row = self.tree.identify_row(event.y)
+        if row and row not in self.tree.selection():
+            self.tree.selection_set(row)
+        if self.tree.selection() and not self.busy:
+            self._refresh_addon_menu()
+            self.addon_menu.tk_popup(event.x_root, event.y_root)
 
     # ------------------------------------------------------------ theme
     def resolve_theme(self) -> str:
@@ -297,6 +445,13 @@ class App:
                           self.art_imgs.get("parchment") if wow and self.wow_theme_ready else None)
         self.tree.tag_configure("update", foreground=p["update"])
         self.tree.tag_configure("pinned", foreground=p["pinned"])
+        self.tree.tag_configure("disabled", foreground=p["muted"])
+        for m in self.menus:
+            self._style_menu(m)
+        s.configure("Tool.TButton", padding=(5, 4))
+        self._build_tool_icons()
+        for t in self.tips:
+            t.restyle()
         art = wow and self.wow_theme_ready
         for f in self.panels:
             f.configure(padding=9 if art else 0)
@@ -504,17 +659,6 @@ class App:
             return False
 
     # ------------------------------------------------------------ wowam's own updates
-    def _fit_settings_button(self, _event=None):
-        """Show "Settings" in full; only when the toolbar can't fit, collapse it to a gear icon."""
-        btn = self.settings_btn
-        left = sum(b.winfo_reqwidth() + 4 for b in self.buttons)
-        full = btn.cget("text") == "Settings"
-        full_w = btn.winfo_reqwidth() if full else 86
-        avail = self.bar.winfo_width() - 16
-        want = "Settings" if left + full_w <= avail else "⚙"
-        if want != btn.cget("text"):
-            btn.configure(text=want, width=0 if want == "Settings" else 3)
-
     def check_app_update(self, force=False):
         """The quiet daily check (or Settings' "Check now" when force): shows the banner if a newer wowam exists."""
         def bg():
@@ -639,7 +783,9 @@ class App:
         items = sorted(self.mgr.installed.items(), key=lambda kv: kv[1].get("name", "").lower())
         n_upd = 0
         for mid, e in items:
-            if e.get("pinned"):
+            if e.get("disabled"):
+                status, tag = "Disabled", "disabled"
+            elif e.get("pinned"):
                 status, tag = "Pinned", "pinned"
             elif mid in self.pending:
                 manual = self.pending[mid].get("blocked")
@@ -656,6 +802,7 @@ class App:
                 self.tree.selection_add(iid)
         self.root.title(f"WoW Addon Manager — {len(items)} addons" + (f", {n_upd} updates" if n_upd else ""))
         self.want_icons([(mid, e.get("folders") or [], None) for mid, e in items])
+        self._sync_toolbar()
         self.details = [d for d in self.details if d.win.winfo_exists()]
         for d in self.details:
             d.refresh()
@@ -774,6 +921,21 @@ class App:
                     self.pending.pop(i, None)
                 self.manual_refresh()
             self.run_bg("Removing", lambda: [self.mgr.remove(i) for i in ids], done)
+
+    def toggle_enabled(self):
+        """Switch the selected addons off (or, if they all are off, back on) without uninstalling them."""
+        ids = [i for i in self.selected() if i in self.mgr.installed]
+        if not ids:
+            return
+        enable = all(self.mgr.installed[i].get("disabled") for i in ids)
+
+        def work():
+            for i in ids:
+                try:
+                    self.mgr.set_enabled(i, enable)
+                except wowam.WowamError as e:  # one locked addon shouldn't stop the rest
+                    self.log(f"! {e}")
+        self.run_bg("Enabling" if enable else "Disabling", work, lambda _: [self.pending.pop(i, None) for i in ids])
 
     def toggle_pin(self):
         try:

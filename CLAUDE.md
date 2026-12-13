@@ -36,6 +36,9 @@ The owner is Will. He runs it on Windows and sometimes on Bazzite Linux (he dual
   The "detects Lutris install" check looks at Linux paths and is expected to fail on Windows.
 
 ## Key design decisions (keep these)
+- **Disable / enable** (`Manager.set_enabled`, CLI `disable`/`enable`, GUI "Selected ▾" menu and list right-click): a disabled addon's folders move (atomic renames, all-or-nothing) to `Interface/wowam-disabled/<id>/` and its entry gets `disabled: true`. `check_updates` skips it, `remove` finds the folders there, a fresh install of the same addon re-enables it (`_commit`).
+- **App icon**: drawn in `wowam_art.app_icon()` (frog on a gold-rimmed tile), set at runtime with `iconphoto`; `wowam.ico` (made by `wowam_art.to_ico()`) is what PyInstaller's `--icon` uses in `release.yml`. Regenerate it if the drawing changes.
+- **Toolbar**: icon-only buttons (our own monochrome drawings, `wowam_art.toolbar_icon`, tinted from the palette in `App._build_tool_icons`), grouped by separators, each with a `Tooltip` naming the action. Disable/Enable and Pin/Unpin swap icon and tooltip to match the selection (`_sync_toolbar`). Right-clicking a row opens a labelled menu (`addon_menu`); menus are registered in `App.menus` so `apply_theme` restyles them.
 - **State is stored per install** in `Interface/wowam-state.json`, next to `AddOns`. Entries are keyed by CurseForge mod ID, or `gh:owner/repo` for GitHub installs.
   `source: "github"` marks GitHub entries (tracked by release `tag`); `manual: true` marks zips installed by hand (with `toc_version`).
   When all of an entry's folders move to another entry, the empty entry is dropped.
