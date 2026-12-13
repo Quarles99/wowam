@@ -139,3 +139,7 @@ you're not on a network that blocks `api.curseforge.com`.
 ## Tests
 
 `bash tests/run_tests.sh && bash tests/forever_tests.sh` runs everything against a local mock of the CurseForge API. No API key or network is needed.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The game art the Warcraft look uses is downloaded at run time and belongs to Blizzard Entertainment.
