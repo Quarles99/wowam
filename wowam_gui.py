@@ -113,12 +113,28 @@ class Tooltip:
         self.app, self.widget, self.text = app, widget, text
         self.win = self.job = None
         widget.bind("<Enter>", self._enter, add="+")
-        for ev in ("<Leave>", "<ButtonPress>", "<Destroy>"):
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<Motion>", self._enter, add="+")  # (re)arm if an Enter was swallowed
+        for ev in ("<ButtonPress>", "<Destroy>"):
             widget.bind(ev, self._hide, add="+")
 
+    def _inside(self) -> bool:
+        try:
+            x, y = self.widget.winfo_pointerxy()
+            return (self.widget.winfo_rootx() <= x < self.widget.winfo_rootx() + self.widget.winfo_width()
+                    and self.widget.winfo_rooty() <= y < self.widget.winfo_rooty() + self.widget.winfo_height())
+        except tk.TclError:
+            return False
+
     def _enter(self, _e=None):
-        self._hide()
+        if self.win or self.job:
+            return
         self.job = self.widget.after(self.DELAY, self._show)
+
+    def _leave(self, _e=None):
+        # Windows can send a Leave when a window opens near the pointer; only hide once it really left
+        if not self._inside():
+            self._hide()
 
     def _show(self):
         self.job = None
@@ -128,6 +144,7 @@ class Tooltip:
             p = self.app.pal
             self.win = tk.Toplevel(self.widget)
             self.win.wm_overrideredirect(True)
+            self.win.wm_attributes("-topmost", True)
             self.win.configure(background=p["border"])
             tk.Label(self.win, text=self.text(), background=p["field"], foreground=p["fg"], padx=6, pady=2,
                      font=self.app.fonts["tip"]).pack(padx=1, pady=1)
@@ -225,11 +242,11 @@ class App:
         self.tool_imgs: dict = {}           # (icon name, state) -> PhotoImage
         # Packed first so a narrow window clips the other buttons, never this one.
         self._tool_button("settings", "Settings", self.open_settings, side="right")
-        groups = [[("check", "Check for updates", self.check), ("update_all", "Update all", self.update_all),
-                   ("update", "Update selected", self.update_selected)],
+        groups = [[("check", "Check for Updates", self.check), ("update_all", "Update All", self.update_all),
+                   ("update", "Update Selected", self.update_selected)],
                   [("browse", "Browse / Install…", self.open_install),
-                   ("install_file", "Install from file…", self.install_from_file),
-                   ("manual", "Manual downloads…", self.open_manual), ("scan", "Scan folder", self.scan)],
+                   ("install_file", "Install from File…", self.install_from_file),
+                   ("manual", "Manual Downloads…", self.open_manual), ("scan", "Scan Folder", self.scan)],
                   [("details", "Details…", self.open_details_selected), ("toggle", "Disable", self.toggle_enabled),
                    ("pin", "Pin", self.toggle_pin), ("remove", "Remove…", self.remove)]]
         for n, grp in enumerate(groups):
@@ -239,7 +256,7 @@ class App:
                 self._tool_button(key, text, cmd, side="left")
         # the right-click menu on the list: what acts on the selected rows, with labelled items
         self.addon_menu = self._menu(bar, [
-            ("Update selected", self.update_selected), ("Details…", self.open_details_selected), None,
+            ("Update Selected", self.update_selected), ("Details…", self.open_details_selected), None,
             ("Disable", self.toggle_enabled), ("Pin", self.toggle_pin), None, ("Remove…", self.remove)],
             before=self._refresh_addon_menu)
 

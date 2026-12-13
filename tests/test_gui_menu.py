@@ -46,7 +46,7 @@ check("window has our icon", getattr(app, "app_icon", None) is not None)
 check("every toolbar action is an icon button", len(app.tool) == 12 and all(
     b.cget("text") == "" and str(b.cget("image")) for b in app.tool.values()))
 check("no toolbar menus", not [w for w in app.bar.winfo_children() if w.winfo_class() == "TMenubutton"])
-check("tooltips name the action", app.tool_text["update"] == "Update selected" and app.tool_text["check"])
+check("tooltips name the action", app.tool_text["update"] == "Update Selected" and app.tool_text["check"])
 check("right-click menu kept", app.addon_menu.index("end") >= 5)
 tip = [t for t in app.tips if t.widget is app.tool["remove"]][0]
 tip._show(); root.update()
